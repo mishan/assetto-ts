@@ -174,6 +174,30 @@ describe("a car's data", () => {
   })
 
   it.each([
+    ["written inline", "DY_CURVE=(0=2|5000=1)", {}],
+    ["in the file it names", "DY_CURVE=grip.lut", { "grip.lut": "0|2\n5000|1\n" }],
+  ])("reads a tire's grip by load from a table %s", (_, line, more) => {
+    const car = read({
+      "tyres.ini": CAR["tyres.ini"]!.replace("[FRONT_1]", `[FRONT_1]\n${line}`),
+      ...more,
+    })
+    expect(lut(car.tires.front.dyCurve!, 2500)).toBeCloseTo(1.5)
+    expect([car.tires.front.dxCurve, car.tires.rear.dyCurve, car.warnings]).toEqual([
+      undefined,
+      undefined,
+      [],
+    ])
+  })
+
+  it.each([
+    ["no electronics.ini", undefined, false],
+    ["ABS not present", "[ABS]\nPRESENT=0\n", false],
+    ["ABS present", "[ABS]\nPRESENT=1\n", true],
+  ])("reads ABS from %s", (_, electronics, abs) => {
+    expect(read({ "electronics.ini": electronics }).abs).toBe(abs)
+  })
+
+  it.each([
     ["AWD2", "AWD"],
     ["RWD", "RWD"],
   ])("reads drive type %s as %s", (type, drive) => {
@@ -355,7 +379,12 @@ describe("every reading the game might not share", () => {
   // every number in them is read.
   const used: Record<string, string> = {
     ...CAR,
-    "tyres.ini": ["[HEADER]\nVERSION=10", tire("FRONT", 1.585), tire("REAR", 1.57)].join("\n"),
+    "tyres.ini": [
+      "[HEADER]\nVERSION=10",
+      `${tire("FRONT", 1.585)}\nDY_CURVE=(0=2|5000=1)`,
+      tire("REAR", 1.57),
+    ].join("\n"),
+    "electronics.ini": "[ABS]\nPRESENT=1\n",
   }
   delete used["ratios.rto"]
   const damage = (file: string, body: string): [string, string][] => {

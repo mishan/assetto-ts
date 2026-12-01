@@ -11,7 +11,7 @@ const G = 9.81
 const straight = track(Array.from({ length: 5000 }, () => flat))
 /** A long banked curve, climbing: slip drag and the climb both take their share. */
 const curve = track(
-  Array.from({ length: 5000 }, () => ({ curvature: 1 / 300, bank: 0.3, grade: 0.02 })),
+  Array.from({ length: 5000 }, () => ({ curvature: 1 / 300, bank: 0.3, grade: 0.02, vertical: 0 })),
 )
 const setup: Setup = { gears: [1], final: 4 }
 const c = car(

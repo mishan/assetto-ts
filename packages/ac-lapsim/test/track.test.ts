@@ -60,6 +60,21 @@ describe("a track from its racing line", () => {
     for (const p of away(t.points.slice(half), 20)) expect(p.grade).toBeCloseTo(-0.05, 2)
   })
 
+  it("reads the climb turning over: down over the crest, up at the foot, by the slope it turns through", () => {
+    // Up at 5% for half the lap and down again: the crest halfway, the foot at the start.
+    const t = trackFromLine(circle(200, "left", 0, 0.05))
+    const half = t.points.length / 2
+    const turned = (from: number, to: number) =>
+      t.points.slice(from, to).reduce((sum, p) => sum + p.vertical * t.step, 0)
+    const near = 40 / t.step
+    expect(turned(half - near, half + near)).toBeCloseTo(-2 * Math.atan(0.05), 3)
+    expect(turned(0, near) + turned(t.points.length - near, t.points.length)).toBeCloseTo(
+      2 * Math.atan(0.05),
+      3,
+    )
+    for (const p of away(t.points.slice(0, half), near)) expect(p.vertical).toBeCloseTo(0, 6)
+  })
+
   it("smooths a kink in the line instead of reading it as a corner", () => {
     const n = 1000
     const points: Pt[] = Array.from({ length: n }, (_, i) => {

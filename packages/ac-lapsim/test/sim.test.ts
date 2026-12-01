@@ -136,6 +136,17 @@ describe("a lap, against what can be worked out by hand", () => {
         : []
     })
   /** A hairpin, then a straight long enough to speed up on and brake from. */
+  /** Every step of slowing for the hairpin, bar the first, where speeding up meets it, is at `decel`. */
+  const expectBraking = (speed: number[], decel: number) => {
+    const slowing = speed.flatMap((v, i) => {
+      const next = speed[i + 1]
+      return next !== undefined && next < v - 1e-9 && i < speed.length - 5
+        ? [(v * v - next * next) / (2 * 2)]
+        : []
+    })
+    expect(slowing.length).toBeGreaterThan(20)
+    for (const x of slowing.slice(1)) expect(x / decel).toBeCloseTo(1, 2)
+  }
   const hairpinThen = (meters: number) =>
     track([...Array(16).fill({ ...flat, curvature: 1 / 10 }), ...Array(meters / 2).fill(flat)])
 
@@ -236,10 +247,10 @@ describe("a lap, against what can be worked out by hand", () => {
     for (const v of lap(c, circle(r)).speed) expect(v).toBeCloseTo(lo, 1)
   })
 
-  it("brakes as hard as the tires allow, with load moving forward onto the front", () => {
+  it("with ABS, brakes as hard as the tires allow, with load moving forward onto the front", () => {
     // Brakes to spare, 0.8 load sensitivity: the share of load on each axle sets the grip.
     const c = gripLimited(
-      { frontWeight: 0.4, cgHeight: 0.6, brakes: { maxTorque: 1e5, frontShare: 0.5 } },
+      { frontWeight: 0.4, cgHeight: 0.6, brakes: { maxTorque: 1e5, frontShare: 0.5 }, abs: true },
       { lsExpX: 0.8, fz0: 3000 },
     )
     const grip = (fz: number) => 2 * 1.2 * (fz / 3000) ** (0.8 - 1) * fz
@@ -271,6 +282,44 @@ describe("a lap, against what can be worked out by hand", () => {
     expect(slowing.length).toBeGreaterThan(20)
     for (const d of slowing) expect(d).toBeCloseTo((2 * 500) / 0.3 / 1000, 2)
   })
+
+  it.each([
+    // Even weight, no load transfer, 1.2 grip; 90% of the braking on the front.
+    ["with ABS, each axle to its own grip", true, 1.2],
+    [
+      "without, only until the front locks, the bias setting the rear's share",
+      false,
+      (0.5 * 1.2) / 0.9,
+    ],
+  ])("brakes %s", (_, abs, g) => {
+    const c = gripLimited({ cgHeight: 0, brakes: { maxTorque: 1e5, frontShare: 0.9 }, abs })
+    expectBraking(lap(c, hairpinThen(400)).speed, g * G)
+  })
+
+  it("takes a tire's grip by load from its tables, when it has them", () => {
+    // 2 at no load, falling to 1 at 5000 N; each tire carries a quarter of 1000 kg.
+    const table = { x: [0, 5000], y: [2, 1] }
+    const mu = 2 - (1000 * G) / 4 / 5000
+    const c = gripLimited({ cgHeight: 0, abs: true }, { dxCurve: table, dyCurve: table })
+    expect(lap(c, circle(100)).speed[0]).toBeCloseTo(Math.sqrt(mu * G * 100), 1)
+    expectBraking(lap(c, hairpinThen(400)).speed, mu * G)
+  })
+
+  it.each([
+    ["less over a crest", -1 / 500],
+    ["more through a dip", 1 / 500],
+  ])(
+    "carries %s speed round a corner, as the road's curving up or down loads the tires",
+    (_, vertical) => {
+      // The tires hold 1.2 x (g + v^2 x vertical) across a 100 m radius.
+      const c = gripLimited({})
+      const t = track(
+        Array.from({ length: 314 }, () => ({ ...flat, curvature: 1 / 100, vertical })),
+      )
+      const v = Math.sqrt((1.2 * G) / (1 / 100 - 1.2 * vertical))
+      for (const s of lap(c, t).speed) expect(s).toBeCloseTo(v, 1)
+    },
+  )
 
   it("loses time in every upshift and comes down the gears for a slow corner", () => {
     const c = car({ wings: [] })
@@ -488,7 +537,9 @@ function randomCase(seed: number): { c: Car; t: LapTrack } {
     const bend = r() < 0.5 ? 0 : (r() < 0.5 ? 1 : -1) / between(20, 400)
     const bank = between(-0.2, 0.3)
     const grade = between(-0.06, 0.06)
-    for (let i = 0; i < len; i++) points.push({ curvature: bend, bank, grade })
+    // Over a crest or through a dip: a crest this sharp leaves weight on the tires to 99 m/s.
+    const vertical = between(-0.001, 0.001)
+    for (let i = 0; i < len; i++) points.push({ curvature: bend, bank, grade, vertical })
   }
   const base = car(
     {
@@ -549,7 +600,12 @@ describe("every lap, over random cars and tracks", () => {
       expect(lap(scaled(c, 1.2), t).time).toBeLessThanOrEqual(base + 1e-9)
       expect(lap(c, t, { drag: 1.3 }).time).toBeGreaterThanOrEqual(base - 1e-9)
       expect(lap(c, t, { tow: 0.3 }).time).toBeLessThanOrEqual(base + 1e-9)
-      expect(lap(c, t, { ballast: 100 }).time).toBeGreaterThanOrEqual(base - 1e-9)
+      // Weight adds grip too: a car the tires hold back can pull harder for it
+      // against the same drag, as over a crest. With grip to spare it only costs.
+      const spare = { grip: 3 }
+      expect(lap(c, t, { ...spare, ballast: 100 }).time).toBeGreaterThanOrEqual(
+        lap(c, t, spare).time - 1e-9,
+      )
       expect(lap({ ...c, shiftUpMs: c.shiftUpMs + 200 }, t).time).toBeGreaterThanOrEqual(
         base - 1e-9,
       )

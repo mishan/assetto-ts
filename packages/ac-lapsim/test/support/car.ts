@@ -66,6 +66,7 @@ export function car(o: Partial<Car> = {}, t: Partial<Tire> = {}): Car {
     ],
     tires: { front: tire(t), rear: tire(t) },
     brakes: { maxTorque: 3000, frontShare: 0.6 },
+    abs: false,
     warnings: [],
     ...o,
   }
@@ -81,4 +82,4 @@ export const track = (points: Omit<TrackPoint, "s">[], step = 2): LapTrack => ({
   step,
   points: points.map((p, i) => ({ s: i * step, ...p })),
 })
-export const flat = { curvature: 0, bank: 0, grade: 0 }
+export const flat = { curvature: 0, bank: 0, grade: 0, vertical: 0 }

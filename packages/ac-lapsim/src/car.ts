@@ -92,6 +92,9 @@ export interface Tire {
   frictionLimitAngle: number
   /** Of the wheel and tire, kg m^2. */
   angularInertia: number
+  /** Grip by load per tire, N, where the tire gives a table in place of the `*_REF` and `LS_EXP*` curve. */
+  dxCurve?: Lut
+  dyCurve?: Lut
 }
 
 export interface Car {
@@ -116,6 +119,8 @@ export interface Car {
   /** The default compound. */
   tires: { front: Tire; rear: Tire }
   brakes: { maxTorque: number; frontShare: number }
+  /** With ABS each axle brakes to its own grip; without, the first to lock sets the pedal. */
+  abs: boolean
   /** What was read one way where the game's reading isn't known. */
   warnings: string[]
 }
@@ -290,6 +295,20 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
   const tire = (axle: "FRONT" | "REAR"): Tire => {
     const s = compound === 0 ? axle : `${axle}_${compound}`
     const n = (key: string) => num("tyres.ini", s, key)
+    // Inline as "(load=grip|load=grip)", or the name of a .lut file.
+    const table = (key: string): Lut | undefined => {
+      const raw = str("tyres.ini", s, key)
+      const inline = raw && /^\((.*)\)$/.exec(raw)
+      if (!raw || !inline) return raw ? curve(raw) : undefined
+      const lines = inline[1]!.split("|").map((p) => p.replace("=", "|"))
+      try {
+        return parseLut(lines.join("\n"), `tyres.ini ${s}.${key}`, warn)
+      } catch (e) {
+        return fail(reason(e))
+      }
+    }
+    const dx = table("DX_CURVE")
+    const dy = table("DY_CURVE")
     return {
       radius: n("RADIUS"),
       width: n("WIDTH"),
@@ -302,6 +321,8 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
       rollingResistance1: n("ROLLING_RESISTANCE_1"),
       frictionLimitAngle: n("FRICTION_LIMIT_ANGLE"),
       angularInertia: n("ANGULAR_INERTIA"),
+      ...(dx ? { dxCurve: dx } : {}),
+      ...(dy ? { dyCurve: dy } : {}),
     }
   }
 
@@ -405,6 +426,10 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
       maxTorque: num("brakes.ini", "DATA", "MAX_TORQUE"),
       frontShare: num("brakes.ini", "DATA", "FRONT_SHARE"),
     },
+    abs:
+      has("electronics.ini") &&
+      str("electronics.ini", "ABS", "PRESENT") !== undefined &&
+      num("electronics.ini", "ABS", "PRESENT") === 1,
     warnings,
   }
 }
