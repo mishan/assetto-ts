@@ -21,7 +21,10 @@
     "noEmit": true,
     // Typechecked and tested from source, so a clean checkout needs no build
     // first; each package's own build reads the others' built output instead.
-    "paths": { "ac-cardata": ["./packages/ac-cardata/src/index.ts"] }
+    "paths": {
+      "ac-ai-line": ["./packages/ac-ai-line/src/index.ts"],
+      "ac-cardata": ["./packages/ac-cardata/src/index.ts"]
+    }
   },
   "include": ["packages/*/src/**/*.ts", "packages/*/test/**/*.ts"]
 }

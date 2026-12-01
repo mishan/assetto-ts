@@ -94,6 +94,9 @@ export function parseFastLane(buf: Buffer): LinePoint[] {
   return points
 }
 
+/** How many points around a hint `project` searches before the whole line. */
+const NEAR_POINTS = 200
+
 /** Below this radius a stretch of line is a corner. */
 const CORNER_RADIUS_M = 200
 /** Curvature is averaged over this much line, so a kink in the AI line isn't a corner. */
@@ -229,17 +232,26 @@ export class Track {
     const [x, y, z] = pos
     let best = 0
     let bestD = Infinity
-    const search = near === undefined ? n : Math.min(n, 200)
-    const from = near === undefined ? 0 : near - search / 2
-    for (let k = 0; k < search; k++) {
-      const i = (((from + k) % n) + n) % n
-      const p = this.points[i]!
-      // Height too, or a car on a bridge is as near the road under it.
-      const d = (p.x - x) ** 2 + (p.y - y) ** 2 + (p.z - z) ** 2
-      if (d < bestD) {
-        bestD = d
-        best = i
+    const scan = (from: number, count: number) => {
+      for (let k = 0; k < count; k++) {
+        const i = (((from + k) % n) + n) % n
+        const p = this.points[i]!
+        // Height too, or a car on a bridge is as near the road under it.
+        const d = (p.x - x) ** 2 + (p.y - y) ** 2 + (p.z - z) ** 2
+        if (d < bestD) {
+          bestD = d
+          best = i
+        }
       }
+      return best
+    }
+    if (near === undefined || n <= NEAR_POINTS) scan(0, n)
+    else {
+      const from = Math.round(near) - NEAR_POINTS / 2
+      const found = scan(from, NEAR_POINTS)
+      // At the window's edge the nearest point may lie beyond it, on a dense line.
+      const edge = (i: number) => (((i - from) % n) + n) % n
+      if (edge(found) === 0 || edge(found) === NEAR_POINTS - 1) scan(0, n)
     }
     // Refine onto the segment either side of the nearest point.
     const p = this.points[best]!

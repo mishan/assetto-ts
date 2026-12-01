@@ -1,0 +1,299 @@
+/**
+ * A quasi-steady-state lap: the car as a point mass on the racing line, at
+ * each point as fast as the corner allows, accelerating from the corners as
+ * hard as the engine and tires allow, and braking for them as late as the
+ * brakes and tires allow. The standard tool for gearing and top-speed
+ * questions; it knows nothing of transients, so dampers, springs and balance
+ * through a corner are outside it.
+ *
+ * Readings of AC's data this assumes, for calibration to confirm or scale:
+ * - `power.lut` is torque at the wheels' drive before gearing, with no further loss;
+ * - a turbo multiplies it by 1 + boost, boost rising as (rpm / REFERENCE_RPM)^GAMMA to MAX_BOOST,
+ *   held to WASTEGATE;
+ * - a wing's positive CL presses the car down;
+ * - grip at a tire's load is `D_REF x (Fz / FZ0)^(LS_EXP - 1)`;
+ * - rolling resistance per tire is `ROLLING_RESISTANCE_0 + ROLLING_RESISTANCE_1 x v^2` newtons;
+ * - `MAX_TORQUE` is each wheel's brake torque, times `FRONT_SHARE` at the front and the rest at the rear;
+ * - the limiter, cutting in and out, holds the car at its rpm.
+ */
+
+import { type Car, lut, type Tire } from "./car.js"
+import type { LapTrack } from "./track.js"
+
+const G = 9.81
+const AIR_DENSITY = 1.2
+const FUEL_KG_PER_L = 0.75
+/** Fast enough that no car here is limited by it rather than by its engine or drag. */
+const TOP_SPEED_CAP = 150
+/** Enough laps from rest for any car here to settle on the shortest loop. */
+const MAX_LAPS = 2000
+
+/** The ratios a setup runs. */
+export interface Setup {
+  gears: number[]
+  final: number
+}
+
+export interface SimOptions {
+  /** Liters aboard; the car's default when absent. */
+  fuel?: number
+  /** Kilograms added, as ACSM's ballast adds them. */
+  ballast?: number
+  /** Share of aero drag the car ahead takes away, 0 to 1. */
+  tow?: number
+  /** Calibration: torque, aero drag and tire grip multipliers, 1 when absent. */
+  power?: number
+  drag?: number
+  grip?: number
+}
+
+export interface Lap {
+  time: number
+  /** Per track point: speed (m/s), gear (1-based) and rpm. */
+  speed: number[]
+  gear: number[]
+  rpm: number[]
+  /** Share of the lap's distance spent on the limiter. */
+  limiter: number
+}
+
+/** The ratios the car runs with no setup loaded. */
+export function ownSetup(car: Car): Setup {
+  const gears = car.gears.kind === "each" ? car.gears.gears.map((g) => g.own) : car.gears.own
+  return { gears, final: car.final.own }
+}
+
+export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions = {}): Lap {
+  if (setup.gears.length === 0) throw new Error("a setup needs at least one gear")
+  const m = car.mass + (o.fuel ?? car.fuel.liters) * FUEL_KG_PER_L + (o.ballast ?? 0)
+  const power = o.power ?? 1
+  const dragScale = (o.drag ?? 1) * (1 - (o.tow ?? 0))
+  const grip = o.grip ?? 1
+  const driven =
+    car.drive === "FWD"
+      ? [car.tires.front]
+      : car.drive === "RWD"
+        ? [car.tires.rear]
+        : [car.tires.front, car.tires.rear]
+  const radius = driven.reduce((r, t) => r + t.radius, 0) / driven.length
+  const rearZ = -car.wheelbase * car.frontWeight
+
+  // Wings at their static angles and heights; per unit of dynamic pressure.
+  let cla = 0
+  let cda = 0
+  let claFront = 0
+  for (const w of car.wings) {
+    const height = Math.max(0, car.cgHeight + w.position[1])
+    const area = w.chord * w.span
+    const cl =
+      (w.cl ? lut(w.cl, w.angle) : 0) * w.clGain * (w.clHeight ? lut(w.clHeight, height) : 1)
+    const cd =
+      (w.cd ? lut(w.cd, w.angle) : 0) * w.cdGain * (w.cdHeight ? lut(w.cdHeight, height) : 1)
+    cla += cl * area
+    cda += cd * area
+    // A wing behind the rear axle lifts the front, as one ahead of the front lifts the rear.
+    claFront += (cl * area * (w.position[2] - rearZ)) / car.wheelbase
+  }
+  const q = (v: number) => 0.5 * AIR_DENSITY * v * v
+  const drag = (v: number) => q(v) * cda * dragScale
+  const rolling = (v: number) => 2 * (rr(car.tires.front, v) + rr(car.tires.rear, v))
+
+  /** Load on each tire of the front and rear axles, given longitudinal acceleration a and normal acceleration n. */
+  const loads = (v: number, n: number, a: number): [number, number] => {
+    const down = q(v) * cla
+    const transfer = (m * a * car.cgHeight) / car.wheelbase
+    const front = m * n * car.frontWeight + q(v) * claFront - transfer
+    const rear = m * n * (1 - car.frontWeight) + (down - q(v) * claFront) + transfer
+    return [Math.max(0, front) / 2, Math.max(0, rear) / 2]
+  }
+  const mu = (t: Tire, fz: number, lateral: boolean) => {
+    const [ref, exp] = lateral ? [t.dyRef, t.lsExpY] : [t.dxRef, t.lsExpX]
+    return fz > 0 ? grip * ref * (fz / t.fz0) ** (exp - 1) : 0
+  }
+  const lateralCapacity = (front: number, rear: number) =>
+    2 * (mu(car.tires.front, front, true) * front + mu(car.tires.rear, rear, true) * rear)
+
+  const { points, step: ds } = track
+  const n = points.length
+  const geometry = points.map((p) => ({
+    cos: Math.cos(p.bank),
+    sin: Math.sin(p.bank),
+    k: p.curvature,
+    slope: Math.atan(p.grade),
+  }))
+  /** Acceleration toward the line's left the tires must supply at v, and the surface's normal acceleration. */
+  const need = (i: number, v: number) => {
+    const p = geometry[i]!
+    const centripetal = v * v * p.k
+    return {
+      lateral: centripetal * p.cos - G * p.sin * Math.cos(p.slope),
+      normal: G * p.cos * Math.cos(p.slope) + centripetal * p.sin,
+    }
+  }
+  /** Share of the tires' lateral grip in use at v, at zero longitudinal acceleration. */
+  const lateralUse = (i: number, v: number) => {
+    const { lateral, normal } = need(i, v)
+    const [f, r] = loads(v, normal, 0)
+    const cap = lateralCapacity(f, r)
+    return cap > 0 ? Math.abs(m * lateral) / cap : Number.POSITIVE_INFINITY
+  }
+
+  // The fastest each point can be taken, bisected up from a speed that holds:
+  // on banking, the speed the banking alone turns the car at, which needs no
+  // grip; elsewhere, a crawl. On banking steeper than the tires grip, a car
+  // too slow slides down, so a speed below that one may not hold.
+  const corner = points.map((_, i) => {
+    if (lateralUse(i, TOP_SPEED_CAP) <= 1) return TOP_SPEED_CAP
+    const p = geometry[i]!
+    const neutral = p.k * p.sin > 0 ? Math.sqrt((G * p.sin * Math.cos(p.slope)) / (p.k * p.cos)) : 0
+    let lo = Math.min(neutral, TOP_SPEED_CAP)
+    if (lateralUse(i, lo) > 1)
+      throw new Error(`no speed holds the car ${points[i]!.s.toFixed(0)} m round the lap`)
+    let hi = TOP_SPEED_CAP
+    for (let k = 0; k < 50; k++) {
+      const mid = (lo + hi) / 2
+      if (lateralUse(i, mid) <= 1) lo = mid
+      else hi = mid
+    }
+    return lo
+  })
+
+  const overall = setup.gears.map((g) => g * setup.final)
+  const rpmAt = (v: number, gear: number) => (v / radius) * overall[gear]! * (60 / (2 * Math.PI))
+  // Below idle the clutch slips and holds the engine there, as pulling away does.
+  const torque = (engineRpm: number) => {
+    const rpm = Math.max(engineRpm, car.engine.idle)
+    const boost = car.engine.turbos.reduce(
+      (b, t) =>
+        b + Math.min(t.wastegate, t.maxBoost * Math.min(1, (rpm / t.referenceRpm) ** t.gamma)),
+      0,
+    )
+    return lut(car.engine.torque, rpm) * (1 + boost) * power
+  }
+  /** Drive force at the wheels in a gear, up to the limiter. */
+  const force = (v: number, gear: number) =>
+    (torque(Math.min(rpmAt(v, gear), car.engine.limiter)) * overall[gear]!) / radius
+  /** The same, but none from a gear already on its limiter, so the choice moves up. */
+  const drive = (v: number, gear: number) =>
+    rpmAt(v, gear) >= car.engine.limiter * (1 - 1e-9) ? 0 : force(v, gear)
+  const bestGear = (v: number) => {
+    let best = 0
+    for (let g = 1; g < overall.length; g++) if (drive(v, g) > drive(v, best)) best = g
+    // On the limiter in every gear, stay in the tallest.
+    return drive(v, best) > 0 ? best : overall.length - 1
+  }
+
+  /** What's left of an axle's grip for driving or braking once the corner takes its share. */
+  const ellipse = (capacity: number, use: number) =>
+    capacity * Math.sqrt(Math.max(0, 1 - use * use))
+
+  // Forward: as hard as the engine and the driven tires allow, round until a
+  // lap ends as the last did. From the slowest corner's limit, or from rest
+  // when no corner limits the car.
+  const slowest = Math.min(...corner)
+  const start = corner.indexOf(slowest)
+  const forward = new Array<number>(n).fill(0)
+  const gearAt = new Array<number>(n).fill(0)
+  let v = slowest < TOP_SPEED_CAP ? slowest : 0
+  let gear = bestGear(v)
+  let shifting = 0
+  let a = 0
+  for (let k = 0, settled = [Number.NaN, 0, 0]; ; k++) {
+    const i = (start + k) % n
+    if (i === start) {
+      // Settled when a lap ends as the last did, mid-shift and gear included.
+      const state = [v, gear, shifting]
+      if (state.every((x, j) => Math.abs(x - settled[j]!) < 1e-9)) break
+      if (k >= MAX_LAPS * n) throw new Error(`the lap didn't settle in ${MAX_LAPS} laps`)
+      settled = state
+    }
+    const capped = v > corner[i]!
+    v = Math.min(v, corner[i]!)
+    forward[i] = v
+    // Accelerating, only ever up a gear, once a shift is done: losing drive
+    // mid-shift would otherwise call for a lower gear and another shift. A
+    // corner that sets the speed is where a driver goes down.
+    const wanted = bestGear(v)
+    if (capped && wanted < gear) gear = wanted
+    else if (wanted > gear && shifting === 0) {
+      shifting = car.shiftUpMs / 1000
+      gear = wanted
+    }
+    gearAt[i] = gear
+    const { lateral, normal } = need(i, v)
+    const [f, r] = loads(v, normal, a)
+    const use = Math.min(1, Math.abs(m * lateral) / Math.max(1e-9, lateralCapacity(f, r)))
+    const traction =
+      (car.drive !== "RWD" ? 2 * mu(car.tires.front, f, false) * f : 0) +
+      (car.drive !== "FWD" ? 2 * mu(car.tires.rear, r, false) * r : 0)
+    const limitSpeed = car.engine.limiter / rpmAt(1, gear)
+    const over = v > limitSpeed * (1 + 1e-9)
+    const push = shifting > 0 || over ? 0 : Math.min(force(v, gear), ellipse(traction, use))
+    const resist =
+      drag(v) +
+      rolling(v) +
+      cornering(m * Math.abs(lateral), use, car) +
+      m * G * Math.sin(geometry[i]!.slope)
+    a = (push - resist) / m
+    const dt = ds / Math.max(v, 0.1)
+    shifting = Math.max(0, shifting - dt)
+    const next = Math.sqrt(Math.max(0, v * v + 2 * a * ds))
+    v = push > 0 && next > limitSpeed ? limitSpeed : next
+  }
+
+  // Backward: as late as the brakes and tires allow, round twice, as a braking
+  // zone can run back past the start when drag through a long corner has left
+  // the car slower than the corner's limit.
+  const speed = forward.slice()
+  let decel = 0
+  for (let k = 0; k <= 2 * n; k++) {
+    const i = (((start - k) % n) + n) % n
+    const vi = speed[(i + 1) % n]!
+    const { lateral, normal } = need(i, vi)
+    // Load moves forward by as much as the car was slowing a step later.
+    const [f, r] = loads(vi, normal, -decel)
+    const use = Math.min(1, Math.abs(m * lateral) / Math.max(1e-9, lateralCapacity(f, r)))
+    const front = Math.min(
+      (2 * car.brakes.maxTorque * car.brakes.frontShare) / car.tires.front.radius,
+      ellipse(2 * mu(car.tires.front, f, false) * f, use),
+    )
+    const rear = Math.min(
+      (2 * car.brakes.maxTorque * (1 - car.brakes.frontShare)) / car.tires.rear.radius,
+      ellipse(2 * mu(car.tires.rear, r, false) * r, use),
+    )
+    const most =
+      (front +
+        rear +
+        drag(vi) +
+        rolling(vi) +
+        cornering(m * Math.abs(lateral), use, car) +
+        m * G * Math.sin(geometry[i]!.slope)) /
+      m
+    const allowed = Math.sqrt(Math.max(0, vi * vi + 2 * most * ds))
+    decel = allowed < speed[i]! ? most : 0
+    speed[i] = Math.min(speed[i]!, allowed)
+    // Braking, the driver goes down to the gear that pulls hardest at this speed.
+    if (speed[i]! < forward[i]!) gearAt[i] = Math.min(gearAt[i]!, bestGear(speed[i]!))
+  }
+
+  let time = 0
+  let limited = 0
+  const rpm = speed.map((s, i) => rpmAt(s, gearAt[i]!))
+  for (let i = 0; i < n; i++) {
+    const avg = (speed[i]! + speed[(i + 1) % n]!) / 2
+    time += ds / Math.max(avg, 0.1)
+    if (rpm[i]! >= car.engine.limiter * 0.995) limited++
+  }
+  return { time, speed, gear: gearAt.map((g) => g + 1), rpm, limiter: limited / n }
+}
+
+function rr(t: Tire, v: number): number {
+  return t.rollingResistance0 + t.rollingResistance1 * v * v
+}
+
+/** Drag from the tires' slip angle: the lateral force tilted back by the angle the grip in use needs. */
+function cornering(lateralForce: number, use: number, car: Car): number {
+  const angle =
+    ((car.tires.front.frictionLimitAngle + car.tires.rear.frictionLimitAngle) / 2) * (Math.PI / 180)
+  return lateralForce * Math.sin(Math.min(1, use) * angle)
+}

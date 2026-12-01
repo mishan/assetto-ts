@@ -88,6 +88,8 @@ export interface Tire {
   lsExpY: number
   rollingResistance0: number
   rollingResistance1: number
+  /** Degrees of slip at peak grip. */
+  frictionLimitAngle: number
 }
 
 export interface Car {
@@ -98,9 +100,11 @@ export interface Car {
   /** Share of the weight on the front axle. */
   frontWeight: number
   wheelbase: number
+  /** Meters above the ground, from the wheels' radius and their offset below it (`BASEY`). */
+  cgHeight: number
   drive: "FWD" | "RWD" | "AWD"
-  /** Torque by rpm before any boost, the limiter, and the turbos that boost it. */
-  engine: { torque: Lut; limiter: number; turbos: Turbo[] }
+  /** Torque by rpm before any boost, the limiter, idle, and the turbos that boost it. */
+  engine: { torque: Lut; limiter: number; idle: number; turbos: Turbo[] }
   gears: Gears
   final: RatioSetting
   shiftUpMs: number
@@ -292,6 +296,7 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
       lsExpY: n("LS_EXPY"),
       rollingResistance0: n("ROLLING_RESISTANCE_0"),
       rollingResistance1: n("ROLLING_RESISTANCE_1"),
+      frictionLimitAngle: n("FRICTION_LIMIT_ANGLE"),
     }
   }
 
@@ -354,12 +359,22 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
   }))
 
   const drive = str("drivetrain.ini", "TRACTION", "TYPE")
+  const tires = { front: tire("FRONT"), rear: tire("REAR") }
+  // Read as each wheel's center being BASEY below the center of gravity, as
+  // the wheels' places in recorded replays bear out.
+  const cgHeight =
+    (tires.front.radius -
+      num("suspensions.ini", "FRONT", "BASEY") +
+      tires.rear.radius -
+      num("suspensions.ini", "REAR", "BASEY")) /
+    2
   return {
     name,
     mass: num("car.ini", "BASIC", "TOTALMASS"),
     fuel: { liters: num("car.ini", "FUEL", "FUEL"), max: num("car.ini", "FUEL", "MAX_FUEL") },
     frontWeight: num("suspensions.ini", "BASIC", "CG_LOCATION"),
     wheelbase: num("suspensions.ini", "BASIC", "WHEELBASE"),
+    cgHeight,
     drive:
       drive === "FWD" || drive === "RWD"
         ? drive
@@ -371,13 +386,14 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
         str("engine.ini", "HEADER", "POWER_CURVE") ?? fail("engine.ini names no POWER_CURVE"),
       ),
       limiter: num("engine.ini", "ENGINE_DATA", "LIMITER"),
+      idle: num("engine.ini", "ENGINE_DATA", "MINIMUM"),
       turbos,
     },
     gears,
     final: setting("FINAL_GEAR_RATIO", num("drivetrain.ini", "GEARS", "FINAL")),
     shiftUpMs: num("drivetrain.ini", "GEARBOX", "CHANGE_UP_TIME"),
     wings,
-    tires: { front: tire("FRONT"), rear: tire("REAR") },
+    tires,
     brakes: {
       maxTorque: num("brakes.ini", "DATA", "MAX_TORQUE"),
       frontShare: num("brakes.ini", "DATA", "FRONT_SHARE"),
