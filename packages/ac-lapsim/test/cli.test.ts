@@ -139,6 +139,57 @@ describe("the command line", () => {
     expect(assumptions.join("\n")).not.toMatch(/a stop/)
   })
 
+  it.each([
+    ["the last step under it, and says a stop is needed", "MAX_FUEL=60", 59, true],
+    ["a step the tank holds, with no stop", "MAX_FUEL=61", 61, false],
+  ])(
+    "fills a car whose tank caps it short of the setup's most to %s",
+    async (_, tank, fuel, stop) => {
+      // Steps of 2 from 1 to 99; the race needs 59.5.
+      const folder = await carFolder(`odds-${fuel}`, {
+        "car.ini": CAR["car.ini"]!.replace("MAX_FUEL=60", tank),
+        "setup.ini": CAR["setup.ini"]!.replace(
+          "[FUEL]\nMIN=1\nMAX=60\nSTEP=1",
+          "[FUEL]\nMIN=1\nMAX=99\nSTEP=2",
+        ),
+      })
+      const plain = JSON.parse(
+        (await run("--car", folder, "--track", layout, "--race-laps", "10")).out,
+      )
+      const rate = (59.5 / plain.fuel.liters) * 100
+      const { values, assumptions } = JSON.parse(
+        (
+          await run(
+            "--car",
+            folder,
+            "--track",
+            layout,
+            "--race-laps",
+            "10",
+            "--fuel-rate",
+            `${rate}`,
+          )
+        ).out,
+      )
+      expect(values.FUEL).toBe(fuel)
+      expect(/a stop/.test(assumptions.join("\n"))).toBe(stop)
+    },
+  )
+
+  it("sets no fuel, and says why, for a tank smaller than the setup's least", async () => {
+    const folder = await carFolder("thimble", {
+      "setup.ini": CAR["setup.ini"]!.replace(
+        "[FUEL]\nMIN=1\nMAX=60\nSTEP=1",
+        "[FUEL]\nMIN=70\nMAX=99\nSTEP=1",
+      ),
+    })
+    const { values, assumptions } = JSON.parse(
+      (await run("--car", folder, "--track", layout, "--race-laps", "10")).out,
+    )
+    expect(values.FUEL).toBeUndefined()
+    expect(assumptions).toContain("no fuel: the tank holds less than the setup's least")
+  })
+
   it("says it can't fuel a car whose files give no consumption", async () => {
     const folder = await carFolder("thirstless", {
       "car.ini": CAR["car.ini"]!.replace("CONSUMPTION=0.0031\n", ""),
