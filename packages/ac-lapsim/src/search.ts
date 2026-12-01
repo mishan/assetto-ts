@@ -93,17 +93,24 @@ export function optimize(car: Car, track: LapTrack, o: SearchOptions = {}): Foun
   })
   const legal = (at: number[]) => falls(setupOf(at).gears)
   if (!legal(current)) {
-    // The choices nearest the car's own may not fall gear to gear: take each
-    // gear in turn down to the nearest that does.
+    // The choices nearest the car's own may not fall gear to gear: start from
+    // the gearbox that does and moves fewest steps from them, found gear by
+    // gear, as each gear's best depends only on the one before it.
+    const steps = (i: number, k: number) => Math.abs(k - gears[i]!.default)
+    let best = gears[0]!.choices.map((_, k) => ({ cost: steps(0, k), path: [k] }))
     for (let i = 1; i < gears.length; i++) {
-      const above = gears[i - 1]!.choices[current[i - 1]!]!.ratio
-      if (gears[i]!.choices[current[i]!]!.ratio < above) continue
-      const lower = gears[i]!.choices.map((c, k) => ({ k, ratio: c.ratio }))
-        .filter((c) => c.ratio < above)
-        .sort((a, b) => b.ratio - a.ratio)[0]
-      if (!lower) throw new Error(`${car.name}: no choice of gear ${i + 1} falls below gear ${i}'s`)
-      current[i] = lower.k
+      best = gears[i]!.choices.map((c, k) => {
+        const from = best
+          .filter((b) => gears[i - 1]!.choices[b.path.at(-1)!]!.ratio > c.ratio)
+          .sort((x, y) => x.cost - y.cost)[0]
+        return from
+          ? { cost: from.cost + steps(i, k), path: [...from.path, k] }
+          : { cost: Number.POSITIVE_INFINITY, path: [] }
+      })
     }
+    const found = best.filter((b) => Number.isFinite(b.cost)).sort((x, y) => x.cost - y.cost)[0]
+    if (!found) throw new Error(`${car.name}: no choice of its gears falls from first to top`)
+    current = [...found.path, current[gears.length]!]
     assumptions.push(
       "the choices nearest the car's own gearing don't fall gear to gear; started from ones that do",
     )

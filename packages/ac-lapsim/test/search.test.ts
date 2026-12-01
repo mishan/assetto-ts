@@ -130,6 +130,27 @@ describe("searching a car's gearing", () => {
     )
   })
 
+  it("starts from a gearbox that falls even when it means a gear above the car's own", () => {
+    // The car's own first, 2.1, is nearest 1.9, under second's only choice; 2.4 falls.
+    const c = box({
+      gears: {
+        kind: "each",
+        gears: [
+          { ...setting("GEAR_1", [1.9, 2.4], 1.9), own: 2.1, snapped: true },
+          setting("GEAR_2", [2], 2),
+        ],
+      },
+    })
+    expect(optimize(c, hairpinThen).setup.gears).toEqual([2.4, 2])
+  })
+
+  it("refuses a car none of whose gear choices fall from first to top", () => {
+    const c = box({
+      gears: { kind: "each", gears: [setting("GEAR_1", [1.9], 1.9), setting("GEAR_2", [2], 2)] },
+    })
+    expect(() => optimize(c, hairpinThen)).toThrow(/no choice of its gears falls/)
+  })
+
   it("searches a gear only the lap in a tow reaches, when that lap counts", () => {
     // Drag so heavy the car alone never pulls past first's limiter; half the drag gone, it does.
     const heavy = box({
