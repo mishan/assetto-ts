@@ -66,6 +66,24 @@ describe("Track", () => {
     expect(t.gap(5, t.length - 5)).toBeCloseTo(-10, 3)
   })
 
+  it("reads the surface's normal at each point, and straight up without the extras", () => {
+    const buf = fastLane(loop("left"))
+    const extras = buf.length - parseFastLane(buf).length * 72
+    const banked = [0.5, Math.sqrt(0.75), 0] as const
+    for (const [k, v] of banked.entries()) buf.writeFloatLE(v, extras + 72 + 36 + k * 4)
+    const points = parseFastLane(buf)
+    expect(points[1]!.normal.map((v) => Number(v.toFixed(6)))).toEqual(
+      banked.map((v) => Number(v.toFixed(6))),
+    )
+    expect(parseFastLane(buf.subarray(0, extras - 4))[1]!.normal).toEqual([0, 1, 0])
+    // Between a leaning point and an upright one, it leans half as far, still unit length.
+    buf.writeFloatLE(1, extras + 2 * 72 + 40)
+    const t = new Track(parseFastLane(buf))
+    const [x, y] = t.pointAt((t.points[1]!.s + t.points[2]!.s) / 2).normal
+    expect(Math.atan2(x, y)).toBeCloseTo(Math.PI / 12, 3)
+    expect(Math.hypot(x, y)).toBeCloseTo(1, 6)
+  })
+
   it("refuses a racing line in a version nobody has measured", () => {
     const buf = fastLane(loop("left"))
     buf.writeUInt32LE(8, 0)
