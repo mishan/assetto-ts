@@ -39,6 +39,8 @@ const MAX_ROUNDS = 20
 /** Rounds of gearing, then the rest, before the search settles for what it has. */
 const OUTER_ROUNDS = 4
 
+/** Within this share of the quickest wing angle at the gearing's final, an angle is tried with the finals near it. */
+const NEAR_BEST = 0.005
 /** What a setup sets besides the gearing. */
 type Extras = Pick<Setup, "frontShare" | "wingAngles">
 
@@ -59,35 +61,78 @@ export function optimize(car: Car, track: LapTrack, o: SearchOptions = {}): Foun
 
   // Gearing, then the rest with it, until the wings come out as they went in:
   // the brake balance changes only how hard the car brakes, not which gearing
-  // pulls best.
-  let extras: Extras = {}
-  let geared = gearing(extras)
-  let rest = others(geared.setup)
-  for (let round = 1; round < OUTER_ROUNDS && !same(rest.extras, extras); round++) {
+  // pulls best. From the car's own wings; the best round wins, as a later
+  // one's search starts afresh and may settle somewhere slower.
+  const adjustable = car.wings.flatMap((w) => (w.setting ? [{ wing: w, range: w.setting }] : []))
+  for (const { wing, range } of adjustable)
+    if (!stepsOf(range).includes(wing.angle))
+      assumptions.push(
+        `the car's own ${range.setting} angle, ${wing.angle}, isn't one the setup offers; compared with as it is`,
+      )
+  let extras: Extras = adjustable.length
+    ? {
+        wingAngles: Object.fromEntries(
+          adjustable.map(({ wing, range }) => [range.setting, wing.angle]),
+        ),
+      }
+    : {}
+  let best:
+    | { score: number; setup: Setup; values: Record<string, number>; gearSet?: number }
+    | undefined
+  for (let round = 0; round < OUTER_ROUNDS; round++) {
+    const geared = gearing(extras)
+    const rest = others(geared.setup, extras)
+    const setup = { ...geared.setup, ...rest.extras }
+    const score = laps(setup).score
+    if (!best || score < best.score)
+      best = {
+        score,
+        setup,
+        values: { ...geared.values, ...rest.values },
+        ...(geared.gearSet === undefined ? {} : { gearSet: geared.gearSet }),
+      }
+    if (same(rest.extras, extras)) break
     extras = rest.extras
-    geared = gearing(extras)
-    rest = others(geared.setup)
   }
-  const setup = { ...geared.setup, ...rest.extras }
-  const values = { ...geared.values, ...rest.values }
+  const { score: found, setup, values } = best!
+
+  // What each choice gains over the car's own, the rest as found.
+  const worth: Record<string, number> = {}
+  const against = (key: string, own: Setup) => {
+    if (falls(own.gears)) worth[key] = laps(own).score - found
+  }
+  if (car.gears.kind === "each")
+    for (const [i, g] of car.gears.gears.entries())
+      if (g.setting && g.setting in values)
+        against(g.setting, { ...setup, gears: setup.gears.map((r, j) => (j === i ? g.own : r)) })
+  if (car.gears.kind === "sets") against("gearSet", { ...setup, gears: car.gears.own })
+  if (car.final.setting && car.final.setting in values)
+    against(car.final.setting, { ...setup, final: car.final.own })
+  if (car.ranges.frontBias)
+    against(car.ranges.frontBias.setting, { ...setup, frontShare: car.brakes.frontShare })
+  for (const { wing, range } of adjustable)
+    against(range.setting, {
+      ...setup,
+      wingAngles: { ...setup.wingAngles, [range.setting]: wing.angle },
+    })
+
   const { alone, towed } = laps(setup)
   return {
     setup,
     values,
-    ...(geared.gearSet === undefined ? {} : { gearSet: geared.gearSet }),
+    ...(best!.gearSet === undefined ? {} : { gearSet: best!.gearSet }),
     lap: alone,
     towLap: towed,
     baseline,
-    worth: { ...geared.worth, ...rest.worth },
+    worth,
     assumptions: [...new Set(assumptions)],
   }
 
-  /** The fastest gearing with these extras, its values and each gear setting's worth. */
+  /** The fastest gearing with these extras, and its values. */
   function gearing(extras: Extras): {
     setup: Setup
     values: Record<string, number>
     gearSet?: number
-    worth: Record<string, number>
   } {
     const final = car.final
     if (car.gears.kind === "sets") {
@@ -108,19 +153,10 @@ export function optimize(car: Car, track: LapTrack, o: SearchOptions = {}): Foun
         gears: car.gears.sets[best.set]!.ratios,
         final: final.choices[best.final]!.ratio,
       }
-      const scoreAt = (set: number, fi: number) =>
-        candidates.find((c) => c.at.set === set && c.at.final === fi)?.score
-      const found = scoreAt(best.set, best.final)!
-      const worth: Record<string, number> = {}
-      const ownSet = scoreAt(car.gears.default, best.final)
-      if (ownSet !== undefined) worth.gearSet = ownSet - found
-      const ownFinal = scoreAt(best.set, final.default)
-      if (final.setting && ownFinal !== undefined) worth[final.setting] = ownFinal - found
       return {
         setup,
         values: final.setting ? { [final.setting]: best.final } : {},
         gearSet: best.set,
-        worth,
       }
     }
 
@@ -209,85 +245,91 @@ export function optimize(car: Car, track: LapTrack, o: SearchOptions = {}): Foun
     }
 
     const values: Record<string, number> = {}
-    const worth: Record<string, number> = {}
-    for (const i of searched) {
-      values[settings[i]!.setting!] = current[i]!
-      // Against the car's own choice where the gearbox still falls with it.
-      const ownAt = current.map((x, j) => (j === i ? settings[i]!.default : x))
-      if (legal(ownAt)) worth[settings[i]!.setting!] = score(ownAt) - score(current)
-    }
+    for (const i of searched) values[settings[i]!.setting!] = current[i]!
     const { wingAngles: _, frontShare: __, ...plain } = setupOf(current)
-    return { setup: plain, values, worth }
+    return { setup: plain, values }
   }
 
   /**
-   * The brake balance and the wing angles that lap fastest with this
-   * gearing: the balance alone, as it decides only how hard the car can
-   * brake; the wings together, as each trades the same drag for grip.
+   * The wing angles, then the brake balance, that lap fastest with this
+   * gearing, from the extras the last round found. Each wing in turn, until
+   * a pass changes none: every combination of a car's wings runs to millions.
+   * Each angle with the final drive near the gearing's that suits it best:
+   * gearing chosen for more wing holds the car on the limiter, where less
+   * wing's lower drag gains nothing. The balance with the wings found, as it
+   * decides only how hard the car can brake.
    */
-  function others(gearing: Setup): {
-    extras: Extras
-    values: Record<string, number>
-    worth: Record<string, number>
-  } {
+  function others(
+    gearing: Setup,
+    last: Extras,
+  ): { extras: Extras; values: Record<string, number> } {
     const values: Record<string, number> = {}
-    const worth: Record<string, number> = {}
     const extras: Extras = {}
+    if (adjustable.length) {
+      const at = car.final.choices.findIndex((c) => c.ratio === gearing.final)
+      const finals = car.final.setting
+        ? car.final.choices.slice(Math.max(0, at - 2), at + 3).map((c) => c.ratio)
+        : [gearing.final]
+      const scores = new Map<string, number>()
+      const score = (angles: Record<string, number>, final: number) => {
+        const key = `${final} ${JSON.stringify(angles)}`
+        let s = scores.get(key)
+        if (s === undefined) {
+          s = laps({
+            ...gearing,
+            final,
+            ...(last.frontShare === undefined ? {} : { frontShare: last.frontShare }),
+            wingAngles: angles,
+          }).score
+          scores.set(key, s)
+        }
+        return s
+      }
+      let angles = { ...last.wingAngles }
+      for (let pass = 0; pass < MAX_ROUNDS; pass++) {
+        let changed = false
+        for (const { wing, range } of adjustable) {
+          const tried = stepsOf(range).map((a) => {
+            const with_ = { ...angles, [range.setting]: a }
+            return { at: a, with_, quick: score(with_, gearing.final) }
+          })
+          // Only angles near the best with this final can gain from another.
+          const quickest = Math.min(...tried.map((t) => t.quick))
+          const candidates = tried.map((t) => ({
+            at: t.at,
+            score:
+              t.quick <= quickest * (1 + NEAR_BEST)
+                ? Math.min(...finals.map((f) => score(t.with_, f)))
+                : t.quick,
+            distance: Math.abs(t.at - wing.angle) / range.step,
+          }))
+          const a = pick(candidates, Math.min(...candidates.map((c) => c.score))).at
+          if (a !== angles[range.setting]) {
+            angles = { ...angles, [range.setting]: a }
+            changed = true
+          }
+        }
+        if (!changed) break
+      }
+      extras.wingAngles = angles
+      Object.assign(values, angles)
+      assumptions.push(
+        "wings for the grip and drag they give, not the balance between front and rear, which the sim can't judge yet",
+      )
+    }
     const bias = car.ranges.frontBias
     if (bias) {
       const own = car.brakes.frontShare * 100
       const candidates = stepsOf(bias).map((percent) => ({
         at: percent,
-        score: laps({ ...gearing, frontShare: percent / 100 }).score,
+        score: laps({ ...gearing, ...extras, frontShare: percent / 100 }).score,
         distance: Math.abs(percent - own),
       }))
-      const chosen = pick(candidates, Math.min(...candidates.map((c) => c.score)))
-      extras.frontShare = chosen.at / 100
-      values[bias.setting] = chosen.at
-      worth[bias.setting] = nearestOwn(candidates).score - chosen.score
+      const percent = pick(candidates, Math.min(...candidates.map((c) => c.score))).at
+      extras.frontShare = percent / 100
+      values[bias.setting] = percent
     }
-    const wings = car.wings.flatMap((w) => (w.setting ? [{ wing: w, range: w.setting }] : []))
-    if (wings.length) {
-      // Every combination of the adjustable wings' angles, a few at most on a car.
-      let combos: number[][] = [[]]
-      for (const { range } of wings)
-        combos = combos.flatMap((c) => stepsOf(range).map((a) => [...c, a]))
-      const anglesOf = (c: number[]) =>
-        Object.fromEntries(wings.map(({ range }, i) => [range.setting, c[i]!]))
-      // Each with the final drive that suits it: less drag runs taller, and
-      // gearing chosen for more would hold the car on the limiter, where less
-      // drag gains nothing.
-      const finals = car.final.setting ? car.final.choices.map((c) => c.ratio) : [gearing.final]
-      const withFinal = (c: number[]) =>
-        Math.min(
-          ...finals.map(
-            (final) => laps({ ...gearing, final, ...extras, wingAngles: anglesOf(c) }).score,
-          ),
-        )
-      const candidates = combos.map((c) => ({
-        at: c,
-        score: withFinal(c),
-        distance: c.reduce(
-          (d, a, i) => d + Math.abs(a - wings[i]!.wing.angle) / wings[i]!.range.step,
-          0,
-        ),
-      }))
-      const chosen = pick(candidates, Math.min(...candidates.map((c) => c.score)))
-      const best = chosen.at
-      extras.wingAngles = anglesOf(best)
-      Object.assign(values, extras.wingAngles)
-      for (const [i, { wing, range }] of wings.entries()) {
-        // This wing alone moved back to the step nearest its own angle.
-        const alone = candidates
-          .filter((c) => c.at.every((a, j) => j === i || a === best[j]))
-          .map((c) => ({ ...c, distance: Math.abs(c.at[i]! - wing.angle) }))
-        worth[range.setting] = nearestOwn(alone).score - chosen.score
-      }
-      assumptions.push(
-        "wings for the grip and drag they give, not the balance between front and rear, which the sim can't judge yet",
-      )
-    }
-    return { extras, values, worth }
+    return { extras, values }
   }
 }
 
@@ -297,11 +339,6 @@ function stepsOf(range: Range): number[] {
   for (let at = range.min; at <= range.max + 1e-9; at += range.step)
     out.push(Math.round(at * 1e6) / 1e6)
   return out
-}
-
-/** The candidate nearest the car's own: the first of the least distance. */
-function nearestOwn<T extends { distance: number }>(candidates: readonly T[]): T {
-  return candidates.reduce((a, b) => (b.distance < a.distance ? b : a))
 }
 
 function same(a: Extras, b: Extras): boolean {

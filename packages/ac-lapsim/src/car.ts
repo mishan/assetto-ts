@@ -404,6 +404,9 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
       ...(setting ? { setting } : {}),
     }
   })
+  const aeroWings = new Set(sections("aero.ini", /^WING_\d+$/))
+  for (const s of sections("setup.ini", /^WING_\d+$/))
+    if (!aeroWings.has(s)) warn(`setup.ini sets ${s}, which aero.ini doesn't have; left out`)
   if (sections("aero.ini", /^DYNAMIC_CONTROLLER_\d+$/).length > 0)
     warn(
       "aero.ini has dynamic controllers, which move wings as the car runs; read at their static angles",

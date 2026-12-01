@@ -196,6 +196,11 @@ describe("a car's data", () => {
     ])
   })
 
+  it("says when the setup sets a wing aero.ini doesn't have", () => {
+    const car = read({ "setup.ini": `${CAR["setup.ini"]}\n[WING_7]\nMIN=0\nMAX=5\nSTEP=1` })
+    expect(car.warnings).toEqual(["setup.ini sets WING_7, which aero.ini doesn't have; left out"])
+  })
+
   it("reads the brake balance and fuel the setup offers", () => {
     expect(read().ranges).toEqual({
       frontBias: { setting: "FRONT_BIAS", min: 70, max: 85, step: 1 },
@@ -318,7 +323,7 @@ describe("a car's data", () => {
       { "aero.ini": CAR["aero.ini"]!.replace("[WING_1]", "[WING_3]") },
       (car: Car) => car.wings.map((w) => w.name),
       ["BODY", "FRONT"],
-      [],
+      ["setup.ini sets WING_1, which aero.ini doesn't have; left out"],
     ],
     [
       "wings a controller moves, at their static angles",
