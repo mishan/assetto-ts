@@ -387,6 +387,82 @@ describe("a lap, against what can be worked out by hand", () => {
       expect(a).toBeCloseTo(2667 / (1000 + 4 / 0.09 + 0.12 * (4 / 0.3) ** 2), 2)
   })
 
+  it("leaves the driven wheels and engine out of the mass when the tires, not the engine, set the pull", () => {
+    // Front drive, nothing high, 1.2 grip: 0.6 x 1000 x 9.81 x 1.2 N of pull
+    // moves the car and the rear wheels, 2 x 1 kg m^2 on 0.3 m.
+    const c = gripLimited(
+      {
+        drive: "FWD",
+        frontWeight: 0.6,
+        cgHeight: 0,
+        gearboxInertia: 0.02,
+        engine: {
+          ...car().engine,
+          torque: { x: [0, 1e6], y: [20000, 20000] },
+          limiter: 1e6,
+          inertia: 0.1,
+        },
+      },
+      { angularInertia: 1 },
+    )
+    for (const { a } of accelerations(lap(c, hairpinThen(400)).speed, 2).filter(
+      (x) => x.i > 20 && x.i < 100,
+    ))
+      expect(a).toBeCloseTo((1.2 * 1000 * G * 0.6) / (1000 + 2 / 0.09), 2)
+  })
+
+  it.each([
+    ["the tires, so no wheels count", 1e5, (1.2 * 1000 * G) / 1000],
+    ["the brakes, so every wheel counts", 200, (2 * 200) / 0.3 / (1000 + 4 / 0.09)],
+  ])("brakes as hard as %s", (_, torque, expected) => {
+    const c = gripLimited(
+      { cgHeight: 0, brakes: { maxTorque: torque, frontShare: 0.5 } },
+      { angularInertia: 1 },
+    )
+    const { speed } = lap(c, hairpinThen(400))
+    const slowing = speed.flatMap((v, i) => {
+      const next = speed[i + 1]
+      return next !== undefined && next < v - 1e-9 && i < speed.length - 5
+        ? [(v * v - next * next) / 4]
+        : []
+    })
+    expect(slowing.length).toBeGreaterThan(10)
+    for (const d of slowing.slice(1)) expect(d / expected).toBeCloseTo(1, 2)
+  })
+
+  it("coasts through a shift with the engine out of the mass", () => {
+    // A heavy flywheel, a second-long shift, and only drag acting meanwhile.
+    const c = car(
+      {
+        gears: {
+          kind: "each",
+          gears: [3, 1].map((r) => ({
+            choices: [{ label: "", ratio: r }],
+            own: r,
+            default: 0,
+            snapped: false,
+          })),
+        },
+        shiftUpMs: 1000,
+        engine: {
+          torque: { x: [0, 1e4], y: [200, 200] },
+          limiter: 6000,
+          idle: 0,
+          inertia: 5,
+          turbos: [],
+        },
+      },
+      { angularInertia: 1 },
+    )
+    const { speed, gear } = lap(c, hairpinThen(600))
+    const shift = gear.findIndex((g, i) => g === 2 && gear[i - 1] === 1)
+    expect(shift).toBeGreaterThan(0)
+    const v = speed[shift]!
+    const next = speed[shift + 1]!
+    const drag = 0.5 * 1.2 * 0.6 * v * v
+    expect((v * v - next * next) / 4 / (drag / (1000 + 4 / 0.09))).toBeCloseTo(1, 1)
+  })
+
   it("refuses a setup with no gears", () => {
     expect(() => simulate(car(), { gears: [], final: 4 }, straight(1000))).toThrow(
       /at least one gear/,

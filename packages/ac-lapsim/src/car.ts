@@ -107,7 +107,7 @@ export interface Car {
   drive: "FWD" | "RWD" | "AWD"
   /** Torque by rpm before any boost, the limiter, idle, and the turbos that boost it. */
   engine: { torque: Lut; limiter: number; idle: number; turbos: Turbo[]; inertia: number }
-  /** Of the gearbox's turning parts, at engine speed, kg m^2. */
+  /** Of the gearbox's turning parts, kg m^2; counted as turning with the engine. */
   gearboxInertia: number
   gears: Gears
   final: RatioSetting

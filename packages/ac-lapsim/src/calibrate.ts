@@ -14,6 +14,7 @@
 import type { Car, Lut } from "./car.js"
 import type { LapSample } from "./laps.js"
 import { forces, type SimOptions, shape } from "./sim.js"
+import { median } from "./stats.js"
 import type { LapTrack } from "./track.js"
 
 export interface Run {
@@ -28,9 +29,9 @@ export interface Calibration {
   drag: number
   /** Share of the aero drag the car ahead takes away, by the gap to it in meters. */
   tow: Lut | undefined
-  /** Samples each fit used. */
-  used: { alone: number; towed: number }
-  /** How far the fitted acceleration misses, root mean square, m/s^2. */
+  /** Runs that agreed on power and drag, and the samples alone and in a tow they drew on. */
+  used: { runs: number; alone: number; towed: number }
+  /** How far the fitted acceleration misses, root mean square, m/s^2; NaN with no samples. */
   residual: number
   /** What the samples couldn't tell: "power", "drag", "tow". */
   unidentified: string[]
@@ -42,14 +43,19 @@ export const ALONE_M = 150
 const SPAN = 2
 /** Throttle at or above this counts as flat. */
 const FLAT = 0.99
-/** A scale known to within this share counts as found. */
-const KNOWN = 0.05
+/** Runs whose fits agree, at the least, before a scale counts as found. */
+const RUNS = 3
+/** Runs agree when half of them sit within this share of their median. */
+const AGREE = 0.1
+/** A run's middle 80% of speeds must span this much, m/s, to tell drive from drag. */
+const SPREAD = 10
 /** Fewer samples than this, and nothing is fitted. */
 const ENOUGH = 50
 /**
- * Asking more of the driven tires than this share of their grip, they slip,
- * turning the engine faster than the car goes, so the engine's speed no longer
- * gives the drive: a front-driven car pulling out of the pits in first.
+ * Asking more of the driven tires than this share of their grip, they slip
+ * enough to turn the engine measurably faster than the car goes, so its speed
+ * no longer gives the drive: a front-driven car pulling out of the pits in
+ * first. Slip grows with the share; half is a judgment, not a measurement.
  */
 const TRACTION = 0.5
 /**
@@ -66,112 +72,135 @@ export function calibrate(
   runs: readonly Run[],
   o: SimOptions = {},
 ): Calibration {
-  // Per flat-out sample: y = power x x1 - drag x x2.
-  const alone: { x1: number; x2: number; y: number; m: number }[] = []
-  const towed: { x1: number; x2: number; y: number; gap: number }[] = []
   // Any gearing does: drive comes from the engine's own rpm.
   const f = forces(car, { gears: [1], final: 1 }, { ...o, power: 1, drag: 1, tow: 0 })
-  for (const run of runs) {
-    const { samples } = run
-    for (let i = SPAN; i < samples.length - SPAN; i++) {
+  const n = track.points.length
+  /** A run's flat-out samples, each as y = power x x1 - drag x x2, with its speed and mass. */
+  const rows = (run: Run) => {
+    const { samples, gaps } = run
+    if (gaps.length !== samples.length)
+      throw new Error(
+        `a run has ${samples.length} samples and ${gaps.length} gaps; they go one for one`,
+      )
+    const alone: Row[] = []
+    const towed: (Row & { gap: number })[] = []
+    for (let i = 0; i < samples.length; i++) {
+      if (i > 0 && !(samples[i]!.t >= samples[i - 1]!.t))
+        throw new Error("a run's samples must be in time order")
+      if (i < SPAN || i >= samples.length - SPAN) continue
       const window = samples.slice(i - SPAN, i + SPAN + 1)
       const x = samples[i]!
       const a = window[0]!
       const b = window.at(-1)!
-      // Flat out in one gear throughout, seen closely, off the limiter.
+      // Flat out in one gear throughout, seen closely, off the limiter, every number a number.
       if (!window.every((w) => (w.gas ?? 0) >= FLAT && w.gear === x.gear)) continue
+      if (!window.every((w) => Number.isFinite(w.speed) && Number.isFinite(w.rpm))) continue
       if (x.gear < 1 || b.t - a.t > 0.5 || x.speed < 10 || Math.abs(x.lateral ?? 0) > ON_LINE)
         continue
       if (window.some((w) => w.rpm >= car.engine.limiter * 0.98)) continue
       const accel = (b.speed - a.speed) / (b.t - a.t)
-      const at = track.points[Math.round(x.s / track.step) % track.points.length]!
-      const p = shape(at)
+      const p = shape(track.points[((Math.round(x.s / track.step) % n) + n) % n]!)
       const turning = (x.rpm * 2 * Math.PI) / 60 / x.speed
-      const y = f.inertial(turning) * accel + f.rolling(x.speed) + f.slip(p, x.speed) + f.climb(p)
       const x1 = f.torque(x.rpm) * turning
       const [front, rear] = f.loads(x.speed, f.need(p, x.speed).normal, accel)
       const grip =
         (car.drive !== "RWD" ? 2 * f.mu(car.tires.front, front, false) * front : 0) +
         (car.drive !== "FWD" ? 2 * f.mu(car.tires.rear, rear, false) * rear : 0)
       if (x1 > TRACTION * grip) continue
-      const x2 = f.drag(x.speed)
-      const gap = run.gaps[i] ?? Number.POSITIVE_INFINITY
-      if (gap > ALONE_M) alone.push({ x1, x2, y, m: f.inertial(turning) })
-      else towed.push({ x1, x2, y, gap })
+      const mass = f.inertial(turning)
+      const y = mass * accel + f.rolling(x.speed) + f.slip(p, x.speed) + f.climb(p)
+      const row = { x1, x2: f.drag(x.speed), y, mass, speed: x.speed }
+      if (gaps[i]! > ALONE_M) alone.push(row)
+      else towed.push({ ...row, gap: gaps[i]! })
     }
+    return { alone, towed }
   }
 
+  // Each run fitted on its own, and only runs whose speeds spread enough to
+  // tell drive from drag: samples overlap and their misses are the model's,
+  // not noise, so one pooled fit's errors would claim far more certainty than
+  // it has. Runs that agree are the evidence.
+  const read = runs.map(rows)
+  const fits: { power: number; drag: number }[] = []
+  for (const { alone } of read) {
+    if (alone.length < ENOUGH) continue
+    const speeds = alone.map((r) => r.speed).sort((a, b) => a - b)
+    const spread =
+      speeds[Math.floor(speeds.length * 0.9)]! - speeds[Math.floor(speeds.length * 0.1)]!
+    if (spread < SPREAD) continue
+    const fit = leastSquares(alone)
+    if (fit.power > 0 && fit.drag > 0) fits.push(fit)
+  }
   const unidentified: string[] = []
   let power = 1
   let drag = 1
-  let residual = Number.NaN
-  if (alone.length < ENOUGH) unidentified.push("power", "drag")
-  else {
-    // Normal equations for y = power x x1 - drag x x2.
-    let s11 = 0
-    let s12 = 0
-    let s22 = 0
-    let s1y = 0
-    let s2y = 0
-    for (const { x1, x2, y } of alone) {
-      s11 += x1 * x1
-      s12 += x1 * x2
-      s22 += x2 * x2
-      s1y += x1 * y
-      s2y += x2 * y
-    }
-    const det = s11 * s22 - s12 * s12
-    power = (s1y * s22 - s2y * s12) / det
-    drag = (s1y * s12 - s2y * s11) / det
-    let rss = 0
-    let accelSq = 0
-    for (const { x1, x2, y, m } of alone) {
-      const miss = y - (power * x1 - drag * x2)
-      rss += miss * miss
-      accelSq += (miss / m) ** 2
-    }
-    residual = Math.sqrt(accelSq / alone.length)
-    // Each scale's standard error from the fit's covariance: samples all at
-    // one speed can't tell drive from drag, and say so here.
-    const variance = rss / (alone.length - 2)
-    const sePower = Math.sqrt((variance * s22) / det)
-    const seDrag = Math.sqrt((variance * s11) / det)
-    if (!(sePower <= KNOWN * Math.abs(power)) || !(power > 0)) unidentified.push("power")
-    if (!(seDrag <= KNOWN * Math.abs(drag)) || !(drag > 0)) unidentified.push("drag")
-    if (unidentified.length > 0) {
-      power = 1
-      drag = 1
-    }
+  const agree = (values: number[]) => {
+    const mid = median(values)
+    return median(values.map((v) => Math.abs(v - mid))) <= AGREE * mid
   }
+  if (fits.length >= RUNS && agree(fits.map((r) => r.power)) && agree(fits.map((r) => r.drag))) {
+    power = median(fits.map((r) => r.power))
+    drag = median(fits.map((r) => r.drag))
+  } else unidentified.push("power", "drag")
+
+  const alone = read.flatMap((r) => r.alone)
+  const towed = read.flatMap((r) => r.towed)
+  const residual =
+    alone.length > 0
+      ? Math.sqrt(
+          alone.reduce((sum, r) => sum + ((r.y - (power * r.x1 - drag * r.x2)) / r.mass) ** 2, 0) /
+            alone.length,
+        )
+      : Number.NaN
 
   // The tow: what share of the fitted drag is missing, binned by gap.
-  const x: number[] = []
+  const gapAt: number[] = []
   const share: number[] = []
   if (!unidentified.includes("drag")) {
     for (let k = 0; k < TOW_BINS.length - 1; k++) {
       const inBin = towed.filter((t) => t.gap >= TOW_BINS[k]! && t.gap < TOW_BINS[k + 1]!)
       if (inBin.length < ENOUGH) continue
-      x.push(median(inBin.map((t) => t.gap)))
+      gapAt.push(median(inBin.map((t) => t.gap)))
       share.push(median(inBin.map((t) => 1 - (power * t.x1 - t.y) / (drag * t.x2))))
     }
   }
   let tow: Lut | undefined
-  if (x.length > 0)
-    tow = { x: [...x, ALONE_M], y: [...share.map((v) => Math.min(1, Math.max(0, v))), 0] }
+  if (gapAt.length > 0)
+    tow = { x: [...gapAt, ALONE_M], y: [...share.map((v) => Math.min(1, Math.max(0, v))), 0] }
   else unidentified.push("tow")
 
   return {
     power,
     drag,
     tow,
-    used: { alone: alone.length, towed: towed.length },
+    used: { runs: fits.length, alone: alone.length, towed: towed.length },
     residual,
     unidentified,
   }
 }
 
-function median(values: number[]): number {
-  const sorted = [...values].sort((a, b) => a - b)
-  const mid = sorted.length >> 1
-  return sorted.length % 2 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2
+interface Row {
+  x1: number
+  x2: number
+  y: number
+  mass: number
+  speed: number
+}
+
+/** Least squares for y = power x x1 - drag x x2. */
+function leastSquares(rows: readonly Row[]): { power: number; drag: number } {
+  let s11 = 0
+  let s12 = 0
+  let s22 = 0
+  let s1y = 0
+  let s2y = 0
+  for (const { x1, x2, y } of rows) {
+    s11 += x1 * x1
+    s12 += x1 * x2
+    s22 += x2 * x2
+    s1y += x1 * y
+    s2y += x2 * y
+  }
+  const det = s11 * s22 - s12 * s12
+  return { power: (s1y * s22 - s2y * s12) / det, drag: (s1y * s12 - s2y * s11) / det }
 }

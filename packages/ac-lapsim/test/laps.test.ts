@@ -6,6 +6,7 @@ import {
   gapsAhead,
   type LapSample,
   matchGearing,
+  place,
   type Sample,
   speedAlong,
   splitLaps,
@@ -106,6 +107,12 @@ describe("laps from a car's samples", () => {
     // The synthetic line's edges are 6 m either side.
     const laps = splitLaps(line, drive({ v: 50, seconds: 30, out: 8 }))
     expect(laps[0]!.offTrack).toBeCloseTo(2, 0)
+  })
+
+  it("says how far off the racing line each sample is, positive to the left", () => {
+    // Running 3 m outside a left-hander's line is 3 m to its right.
+    const placed = place(line, drive({ v: 50, seconds: 2, out: 3 }))
+    for (const x of placed) expect(x.lateral).toBeCloseTo(-3, 1)
   })
 
   it("gives the lap's speed along the track", () => {
