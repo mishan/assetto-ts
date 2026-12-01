@@ -472,7 +472,7 @@ describe("a lap, against what can be worked out by hand", () => {
     "is flat out wherever it speeds up or holds at the limiter, and off on the brakes, where %s",
     (_, make) => {
       const c = { ...make(), fuel: { liters: 0, max: 60, consumption: 0.003 } }
-      const { speed, gas, rpm, fuel, time } = lap(c, hairpinThen(600))
+      const { speed, gas, rpm, fuel, time, pulling } = lap(c, hairpinThen(600))
       let speeding = 0
       let slowing = 0
       for (let i = 0; i + 1 < speed.length; i++) {
@@ -482,6 +482,11 @@ describe("a lap, against what can be worked out by hand", () => {
           speeding++
           expect(gas[i]).toBeGreaterThan(0.99)
         }
+        // Pulling up flat out is speeding up off the limiter, and speeding up
+        // off it is pulling.
+        const offLimiter = rpm[i]! < c.engine.limiter * 0.995
+        if (pulling[i]) expect(a >= 0 && offLimiter && gas[i]! > 0.99).toBe(true)
+        if (a > 1e-6 && offLimiter) expect(pulling[i]).toBe(true)
         if (a < -1e-6) {
           slowing++
           expect(gas[i]).toBeCloseTo(0, 6)
