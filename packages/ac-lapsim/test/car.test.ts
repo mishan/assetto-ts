@@ -1,0 +1,527 @@
+import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { acdKey } from "ac-cardata"
+import { afterAll, beforeAll, describe, expect, it } from "vitest"
+
+import { type Car, CarDataError, carFromFiles, loadCar, lut, parseLut } from "../src/car.js"
+
+/** A small front-drive car with per-gear choices, shaped like a touring car's data. */
+const CAR: Record<string, string> = {
+  "car.ini": "[BASIC]\nTOTALMASS=1050\n[FUEL]\nFUEL=30\nMAX_FUEL=60\n",
+  "suspensions.ini": "[BASIC]\nWHEELBASE=2.559\nCG_LOCATION=0.582\n",
+  "engine.ini": "[HEADER]\nPOWER_CURVE=power.lut\n[ENGINE_DATA]\nLIMITER=8500\n",
+  "power.lut": "0|82\n4000|210 ; a comment\n8500|238\n",
+  "drivetrain.ini": [
+    "[TRACTION]\nTYPE=FWD",
+    "[GEARS]\nCOUNT=3\nGEAR_1=2.9\nGEAR_2=1.8\nGEAR_3=1.238\nFINAL=3.462",
+    "[GEARBOX]\nCHANGE_UP_TIME=90",
+  ].join("\n"),
+  "setup.ini": [
+    "[GEARS]\nUSE_GEARSET=0",
+    "[GEAR_1]\nRATIOS=1st.rto",
+    "[GEAR_3]\nRATIOS=3rd.rto",
+    "[FINAL_GEAR_RATIO]\nRATIOS=final.rto",
+  ].join("\n"),
+  "1st.rto": "13//38|2.923 ; Hewland\n13//37|2.9\n",
+  "3rd.rto": "18//25|1.389\n21//26|1.238\n17//19|1.118\n",
+  "final.rto": "; ratios from the bevel\n13/45|3.462\n13/44|3.385\n",
+  // Not named by setup.ini, and malformed: never read.
+  "ratios.rto": "this is not a ratio\n",
+  "aero.ini": [
+    "[WING_0]\nNAME=BODY\nPOSITION=0,0,0\nCHORD=1\nSPAN=2\nLUT_AOA_CL=body_cl.lut\nLUT_GH_CL=\nCL_GAIN=0",
+    "LUT_AOA_CD=body_cd.lut\nLUT_GH_CD=\nCD_GAIN=0.318\nANGLE=0",
+    "[WING_1]\nNAME=FRONT\nPOSITION=0,-0.367,1.67\nCHORD=0.6\nSPAN=2\nLUT_AOA_CL=front_cl.lut\nLUT_GH_CL=front_gh.lut",
+    "CL_GAIN=0.397\nLUT_AOA_CD=front_cd.lut\nLUT_GH_CD=\nCD_GAIN=0.005\nANGLE=0",
+  ].join("\n"),
+  "body_cl.lut": "-10|0\n10|0\n",
+  "body_cd.lut": "-10|1\n10|1\n",
+  "front_cl.lut": "-10|0.5\n10|1.5\n",
+  "front_cd.lut": "-10|1\n10|1\n",
+  "front_gh.lut": "0|0\n0.04|1.2\n0.12|0.4\n",
+  "tyres.ini": [
+    "[HEADER]\nVERSION=10",
+    "[COMPOUND_DEFAULT]\nINDEX=1",
+    tire("FRONT", 1.5),
+    tire("REAR", 1.5),
+    tire("FRONT_1", 1.585),
+    tire("REAR_1", 1.57),
+  ].join("\n"),
+  "brakes.ini": "[DATA]\nMAX_TORQUE=2250\nFRONT_SHARE=0.78\n",
+}
+
+function tire(section: string, grip: number): string {
+  return (
+    `[${section}]\nRADIUS=0.325\nWIDTH=0.208\nDX_REF=${grip}\nDY_REF=${grip}\nFZ0=3243\n` +
+    "LS_EXPX=0.7609\nLS_EXPY=0.7441\nROLLING_RESISTANCE_0=7\nROLLING_RESISTANCE_1=0.001063"
+  )
+}
+
+const files = (over: Record<string, string | undefined> = {}): Map<string, Buffer> =>
+  new Map(
+    Object.entries({ ...CAR, ...over })
+      .filter((e): e is [string, string] => e[1] !== undefined)
+      .map(([k, v]) => [k, Buffer.from(v, "latin1")]),
+  )
+const read = (over: Record<string, string | undefined> = {}) => carFromFiles("touring", files(over))
+const fixed = (ratios: number[]) => ({
+  kind: "each",
+  gears: ratios.map((r) => ({
+    choices: [{ label: "", ratio: r }],
+    own: r,
+    default: 0,
+    snapped: false,
+  })),
+})
+const SETS =
+  "[GEARS]\nUSE_GEARSET=1\n[GEAR_SET_0]\nNAME=ZF\nGEAR_1=2.3\nGEAR_2=1.8\nGEAR_3=1.36\n" +
+  "[GEAR_SET_1]\nNAME=Getrag\nGEAR_1=2.9\nGEAR_2=1.8\nGEAR_3=1.238\n"
+
+describe("a car's gearing", () => {
+  it("offers each gear's own choices, at the car's own ratio, and fixes a gear the setup can't change", () => {
+    const car = read()
+    expect(car.gears.kind).toBe("each")
+    if (car.gears.kind !== "each") return
+    expect(
+      car.gears.gears.map((g) => [g.setting, g.choices.map((c) => c.ratio), g.default]),
+    ).toEqual([
+      ["GEAR_1", [2.923, 2.9], 1],
+      [undefined, [1.8], 0],
+      ["GEAR_3", [1.389, 1.238, 1.118], 1],
+    ])
+    expect(car.gears.gears[0]?.choices[0]?.label).toBe("13//38")
+    expect([car.final.setting, car.final.choices.map((c) => c.ratio), car.final.default]).toEqual([
+      "FINAL_GEAR_RATIO",
+      [3.462, 3.385],
+      0,
+    ])
+    expect(car.gears.gears.some((g) => g.snapped)).toBe(false)
+  })
+
+  it("keeps the car's own ratio when it isn't a choice, starting from the nearest", () => {
+    const car = read({ "3rd.rto": "18//25|1.389\n17//19|1.118\n" })
+    const third = car.gears.kind === "each" ? car.gears.gears[2] : undefined
+    expect([third?.own, third?.default, third?.snapped]).toEqual([1.238, 1, true])
+  })
+
+  it.each([
+    [
+      "named gear sets, from the one the car runs",
+      SETS,
+      {
+        kind: "sets",
+        sets: [
+          { name: "ZF", ratios: [2.3, 1.8, 1.36] },
+          { name: "Getrag", ratios: [2.9, 1.8, 1.238] },
+        ],
+        own: [2.9, 1.8, 1.238],
+        default: 1,
+        snapped: false,
+      },
+    ],
+    [
+      "gear sets turned on with none listed, as a fixed gearbox",
+      "[GEARS]\nUSE_GEARSET=1\n",
+      fixed([2.9, 1.8, 1.238]),
+    ],
+    ["no setup.ini, as a fixed gearbox", undefined, fixed([2.9, 1.8, 1.238])],
+    [
+      "gear sets listed but not turned on, as the per-gear choices",
+      `${CAR["setup.ini"]!.replace("USE_GEARSET=0", "")}\n` +
+        SETS.replace("[GEARS]\nUSE_GEARSET=1\n", ""),
+      expect.objectContaining({ kind: "each" }),
+    ],
+    [
+      "two sets alike, from the first",
+      `${SETS}[GEAR_SET_2]\nNAME=Copy\nGEAR_1=2.9\nGEAR_2=1.8\nGEAR_3=1.238\n`,
+      expect.objectContaining({ kind: "sets", default: 1 }),
+    ],
+  ])("reads %s", (_, setup, expected) => {
+    expect(read({ "setup.ini": setup }).gears).toEqual(expected)
+  })
+
+  it("says when the car's own gearbox is none of its sets", () => {
+    const gears = read({ "setup.ini": SETS.replace("GEAR_3=1.238", "GEAR_3=1.25") }).gears
+    expect(gears.kind === "sets" && [gears.default, gears.snapped]).toEqual([1, true])
+  })
+
+  it.each([
+    [
+      "leaves out a gear set with fewer gears than the car",
+      "[GEAR_SET_0]\nGEAR_1=3\nGEAR_2=2\n",
+      fixed([2.9, 1.8, 1.238]),
+      "setup.ini GEAR_SET_0 has 2 gears and the car 3; left out",
+    ],
+    [
+      "reads a gear set with more gears than the car up to the car's",
+      "[GEAR_SET_0]\nGEAR_1=2.9\nGEAR_2=1.8\nGEAR_3=1.238\nGEAR_4=1\n",
+      {
+        kind: "sets",
+        sets: [{ name: "GEAR_SET_0", ratios: [2.9, 1.8, 1.238] }],
+        own: [2.9, 1.8, 1.238],
+        default: 0,
+        snapped: false,
+      },
+      "setup.ini GEAR_SET_0 has 4 gears and the car 3; read its first 3",
+    ],
+    [
+      "offers no per-gear choices when gear sets are on and none are listed",
+      "[GEAR_1]\nRATIOS=1st.rto\n",
+      fixed([2.9, 1.8, 1.238]),
+      "setup.ini turns gear sets on and lists none; its per-gear choices left out",
+    ],
+  ])("%s, and says so", (_, sections, gears, warning) => {
+    const car = read({ "setup.ini": `[GEARS]\nUSE_GEARSET=1\n${sections}` })
+    expect(car.gears).toEqual(gears)
+    expect(car.warnings).toEqual([warning])
+  })
+})
+
+describe("a car's data", () => {
+  it("reads each wing with its gains, position and the curves it names, the default compound, and the rest", () => {
+    const car = read()
+    expect(
+      car.wings.map((w) => [w.name, w.position, w.clGain, w.cdGain, w.clHeight === undefined]),
+    ).toEqual([
+      ["BODY", [0, 0, 0], 0, 0.318, true],
+      ["FRONT", [0, -0.367, 1.67], 0.397, 0.005, false],
+    ])
+    expect(lut(car.wings[1]!.clHeight!, 0.02)).toBeCloseTo(0.6)
+    expect([car.tires.front.dyRef, car.tires.rear.dyRef]).toEqual([1.585, 1.57])
+    expect([
+      car.mass,
+      car.fuel,
+      car.frontWeight,
+      car.drive,
+      car.engine.limiter,
+      car.engine.turbos,
+    ]).toEqual([1050, { liters: 30, max: 60 }, 0.582, "FWD", 8500, []])
+    expect(car.warnings).toEqual([])
+  })
+
+  it.each([
+    [
+      "no default compound, as the first",
+      { "tyres.ini": CAR["tyres.ini"]!.replace("[COMPOUND_DEFAULT]\nINDEX=1", "") },
+      1.5,
+    ],
+    [
+      "a byte-order mark before the first section",
+      { "tyres.ini": `\xef\xbb\xbf${CAR["tyres.ini"]}` },
+      1.585,
+    ],
+    [
+      "a file named in another case",
+      { "tyres.ini": undefined, "TYRES.INI": CAR["tyres.ini"] },
+      1.585,
+    ],
+  ])("reads tires with %s", (_, over, grip) => {
+    expect(read(over).tires.front.dyRef).toBe(grip)
+  })
+
+  it.each([
+    ["AWD2", "AWD"],
+    ["RWD", "RWD"],
+  ])("reads drive type %s as %s", (type, drive) => {
+    expect(
+      read({ "drivetrain.ini": CAR["drivetrain.ini"]!.replace("TYPE=FWD", `TYPE=${type}`) }).drive,
+    ).toBe(drive)
+  })
+
+  it("reads each turbo", () => {
+    const engine = `${CAR["engine.ini"]}[TURBO_0]\nMAX_BOOST=1.2\nWASTEGATE=1.18\nREFERENCE_RPM=4000\nGAMMA=2.5\n`
+    expect(read({ "engine.ini": engine }).engine.turbos).toEqual([
+      { maxBoost: 1.2, wastegate: 1.18, referenceRpm: 4000, gamma: 2.5 },
+    ])
+  })
+
+  it.each([
+    [
+      "numbers with stray bytes after them",
+      { "drivetrain.ini": CAR["drivetrain.ini"]!.replace("GEAR_1=2.9", "GEAR_1=2.9Â ") },
+      (car: Car) => car.gears.kind === "each" && car.gears.gears[0]!.own,
+      2.9,
+      ['drivetrain.ini GEARS.GEAR_1 is "2.9\u00c2"; read as 2.9'],
+    ],
+    [
+      "a key set twice, as the last",
+      { "car.ini": CAR["car.ini"]!.replace("TOTALMASS=1050", "TOTALMASS=885\nTOTALMASS=955") },
+      (car: Car) => car.mass,
+      955,
+      ["car.ini has BASIC.TOTALMASS more than once; read the last"],
+    ],
+    [
+      "a key set once and commented out once, without a warning",
+      { "car.ini": CAR["car.ini"]!.replace("TOTALMASS=1050", "//TOTALMASS=885\nTOTALMASS=1050") },
+      (car: Car) => car.mass,
+      1050,
+      [],
+    ],
+    [
+      "a blank gain, as none",
+      { "aero.ini": CAR["aero.ini"]!.replace("CD_GAIN=0.005", "CD_GAIN= ; to do") },
+      (car: Car) => car.wings[1]!.cdGain,
+      0,
+      ["aero.ini WING_1 has no CD_GAIN; read as 0"],
+    ],
+    [
+      "power-changing systems it doesn't model, without them",
+      { "ers.ini": "[HEADER]\n", "ctrl_turbo0.ini": "[HEADER]\n" },
+      (car: Car) => car.engine.turbos,
+      [],
+      ["has ers.ini, ctrl_turbo0.ini, which change power as the car runs; read without them"],
+    ],
+    [
+      "a curve a wing names that isn't there, as none",
+      { "front_gh.lut": undefined },
+      (car: Car) => car.wings[1]!.clHeight,
+      undefined,
+      ["aero.ini WING_1.LUT_GH_CL names front_gh.lut, which isn't there; read as no curve"],
+    ],
+    [
+      "a number where a wing's curve belongs, as that value",
+      { "aero.ini": CAR["aero.ini"]!.replace("LUT_GH_CL=front_gh.lut", "LUT_GH_CL=1.00") },
+      (car: Car) => lut(car.wings[1]!.clHeight!, 0.05),
+      1,
+      ["aero.ini WING_1.LUT_GH_CL is 1.00, not a file; read as that value everywhere"],
+    ],
+    [
+      "a wing with no drag gain, as 0",
+      { "aero.ini": CAR["aero.ini"]!.replace("CD_GAIN=0.005", "") },
+      (car: Car) => car.wings[1]!.cdGain,
+      0,
+      ["aero.ini WING_1 has no CD_GAIN; read as 0"],
+    ],
+    [
+      "wings numbered with a gap, all of them",
+      { "aero.ini": CAR["aero.ini"]!.replace("[WING_1]", "[WING_3]") },
+      (car: Car) => car.wings.map((w) => w.name),
+      ["BODY", "FRONT"],
+      [],
+    ],
+    [
+      "wings a controller moves, at their static angles",
+      { "aero.ini": `${CAR["aero.ini"]}\n[DYNAMIC_CONTROLLER_0]\nWING=1\n` },
+      (car: Car) => car.wings[1]!.angle,
+      0,
+      [
+        "aero.ini has dynamic controllers, which move wings as the car runs; read at their static angles",
+      ],
+    ],
+  ])("reads %s, and says so where it's a guess", (_, over, pick, value, warnings) => {
+    const car = read(over)
+    expect(pick(car)).toEqual(value)
+    expect(car.warnings).toEqual(warnings)
+  })
+
+  it.each([
+    [
+      "tires older than version 10",
+      { "tyres.ini": "[HEADER]\nVERSION=7\n" },
+      /tyres\.ini is version 7/,
+    ],
+    [
+      "a torque curve engine.ini names but the car lacks",
+      { "power.lut": undefined },
+      /power\.lut is missing/,
+    ],
+    ["a torque curve with no points", { "power.lut": "; nothing\n" }, /power\.lut has no points/],
+    [
+      "a curve line that isn't a number",
+      { "power.lut": "abc|1\n" },
+      /power\.lut has a line that isn't a point: abc\|1/,
+    ],
+    [
+      "a malformed line in a ratio file the setup uses",
+      { "3rd.rto": "18//25|fast\n" },
+      /3rd\.rto has a line that isn't a ratio: 18\/\/25\|fast/,
+    ],
+    [
+      "a ratio file the setup names but the car lacks",
+      { "3rd.rto": undefined },
+      /3rd\.rto is missing/,
+    ],
+    [
+      "no gears",
+      { "drivetrain.ini": CAR["drivetrain.ini"]!.replace("COUNT=3", "COUNT=0") },
+      /drivetrain\.ini has 0 gears/,
+    ],
+    [
+      "a drive type it doesn't know",
+      { "drivetrain.ini": CAR["drivetrain.ini"]!.replace("TYPE=FWD", "TYPE=HOVER") },
+      /drivetrain\.ini has a drive type this doesn't know: HOVER/,
+    ],
+    [
+      "a number missing",
+      { "car.ini": "[BASIC]\n[FUEL]\nFUEL=30\nMAX_FUEL=60\n" },
+      /car\.ini has no usable BASIC\.TOTALMASS/,
+    ],
+  ])("refuses %s, naming the car and the file", (_, over, message) => {
+    expect(() => read(over)).toThrow(CarDataError)
+    expect(() => read(over)).toThrow(new RegExp(`^touring: ${message.source}`))
+  })
+})
+
+describe("curves", () => {
+  it.each([
+    [-5, 82],
+    [2000, 146],
+    [8500, 238],
+    [9000, 238],
+  ])("at %d reads %d, straight between points and flat past the ends", (x, y) => {
+    expect(lut(parseLut("0|82\n4000|210\n8500|238\n", "power.lut"), x)).toBeCloseTo(y)
+  })
+
+  it("skips lines without a point, reads numbers to their first stray character, and sorts points, telling each", () => {
+    const notes: string[] = []
+    expect(
+      parseLut("0\n8|0.0.91\n0.075|0.95 ; note\n0.07|0.9\n", "wing.lut", (m) => notes.push(m)),
+    ).toEqual({
+      x: [0.07, 0.075, 8],
+      y: [0.9, 0.95, 0],
+    })
+    expect(notes).toEqual([
+      "wing.lut line 0 has no |; skipped",
+      "wing.lut line 8|0.0.91 read as 8|0",
+      "wing.lut has points out of order; sorted",
+    ])
+  })
+})
+
+describe("every reading the game might not share", () => {
+  // Damage each file in ways that leave the reader a guess. The car must then
+  // name that file in a warning, or be refused: never guess in silence.
+  const damage = (file: string, body: string): [string, string][] => [
+    // setup.ini's only numbers are switches compared as text, not read as numbers.
+    ...(file === "setup.ini"
+      ? []
+      : ([["a stray byte after each number", body.replace(/(=|\|)(-?[0-9.]+)/g, "$1$2x")]] as [
+          string,
+          string,
+        ][])),
+    ...(file.endsWith(".lut") || file.endsWith(".rto")
+      ? ([["a line with no |", `${body}junk\n`]] as [string, string][])
+      : []),
+    ...(file.endsWith(".lut")
+      ? ([["its lines reversed", body.split("\n").reverse().join("\n")]] as [string, string][])
+      : []),
+  ]
+  const cases = Object.entries(CAR)
+    .filter(([file]) => file !== "ratios.rto")
+    .flatMap(([file, body]) =>
+      damage(file, body).map(([how, damaged]) => [file, how, damaged] as const),
+    )
+  it.each(cases)("%s with %s", (file, _how, damaged) => {
+    let car: Car
+    try {
+      car = read({ [file]: damaged })
+    } catch (e) {
+      expect(e).toBeInstanceOf(CarDataError)
+      return
+    }
+    expect(car.warnings.join("\n")).toContain(file)
+  })
+})
+
+describe("loading a car's folder", () => {
+  let dir: string
+  beforeAll(async () => {
+    dir = await mkdtemp(join(process.env.TMPDIR ?? tmpdir(), "ac-lapsim-"))
+  })
+  afterAll(() => rm(dir, { recursive: true, force: true }))
+
+  const unpack = async (car: string, contents: Map<string, Buffer>) => {
+    await mkdir(join(car, "data"), { recursive: true })
+    for (const [name, body] of contents) await writeFile(join(car, "data", name), body)
+  }
+
+  it("reads the archive, not an unpacked folder beside it", async () => {
+    const car = join(dir, "both")
+    await unpack(car, files({ "car.ini": "[BASIC]\nTOTALMASS=1\n[FUEL]\nFUEL=1\nMAX_FUEL=1\n" }))
+    await writeFile(join(car, "data.acd"), pack("both", files()))
+    expect((await loadCar(car)).mass).toBe(1050)
+  })
+
+  it("reads the unpacked folder when there's no archive, passing over folders in it", async () => {
+    const car = join(dir, "unpacked")
+    await unpack(car, files())
+    await mkdir(join(car, "data", "old"))
+    expect((await loadCar(car)).mass).toBe(1050)
+  })
+
+  it.each([
+    [
+      "neither",
+      async (car: string) => mkdir(car),
+      /^neither: no data\.acd, and no files in data\//,
+    ],
+    [
+      "empty",
+      async (car: string) => mkdir(join(car, "data"), { recursive: true }),
+      /^empty: no data\.acd, and no files in data\//,
+    ],
+    [
+      "renamed",
+      async (car: string) => {
+        await mkdir(car)
+        await writeFile(join(car, "data.acd"), pack("original", files()))
+      },
+      /^renamed: data\.acd has no car\.ini, or doesn't open with this folder's name/,
+    ],
+    [
+      "unreadable",
+      async (car: string) => mkdir(join(car, "data.acd"), { recursive: true }),
+      /^unreadable: data\.acd can't be read/,
+    ],
+    [
+      "dangling",
+      async (car: string) => {
+        await unpack(car, files())
+        await symlink(join(car, "nowhere"), join(car, "data", "gone.ini"))
+      },
+      /^dangling: data\/gone\.ini can't be read/,
+    ],
+  ])("refuses a folder with %s data, saying why", async (name, make, message) => {
+    await make(join(dir, name))
+    await expect(loadCar(join(dir, name))).rejects.toThrow(message)
+  })
+})
+
+/** An archive as the game's tools write one: each byte shifted up by the folder's key. */
+function pack(folder: string, contents: Map<string, Buffer>): Buffer {
+  const key = acdKey(folder)
+  const parts: Buffer[] = []
+  for (const [name, body] of contents) {
+    const head = Buffer.alloc(4)
+    head.writeInt32LE(name.length)
+    const len = Buffer.alloc(4)
+    len.writeInt32LE(body.length)
+    const slots = Buffer.alloc(body.length * 4)
+    for (const [i, byte] of body.entries()) {
+      slots.writeUInt32LE((byte + key.charCodeAt(i % key.length)) & 0xff, i * 4)
+    }
+    parts.push(head, Buffer.from(name, "latin1"), len, slots)
+  }
+  return Buffer.concat(parts)
+}
+
+// By hand, against a folder of real cars:
+// AC_CARS=/path/to/content/cars npx vitest run packages/ac-lapsim -t "every car" --reporter=verbose
+describe.runIf(process.env.AC_CARS)("every car in AC_CARS", () => {
+  it("loads, or refuses with a CarDataError, and nearly all load", async () => {
+    const root = process.env.AC_CARS as string
+    const refused: string[] = []
+    let loaded = 0
+    for (const name of await readdir(root)) {
+      try {
+        await loadCar(join(root, name))
+        loaded++
+      } catch (e) {
+        if (!(e instanceof CarDataError)) throw new Error(`${name} threw ${String(e)}`)
+        refused.push(e.message)
+      }
+    }
+    console.log(`${loaded} loaded; refused:\n${refused.join("\n")}`)
+    expect(refused.length).toBeLessThan((loaded + refused.length) / 20)
+  })
+})
