@@ -29,6 +29,8 @@ export interface LapTrack {
 
 /** Heading is taken across this much line, so a point off by centimeters doesn't swing it. */
 const CHORD_M = 5
+/** A centimeter's step round the longest circuit is well under this. */
+const MAX_POINTS = 10_000_000
 /** Curvature and grade are measured across this much line, so a kink isn't a corner. */
 const SMOOTH_M = 30
 
@@ -47,6 +49,9 @@ export function trackFromLine(fastLane: Buffer, step = 2): LapTrack {
   if (line.length < 4 * SMOOTH_M)
     throw new Error(`a ${line.length.toFixed(0)} m lap is too short to read`)
   const n = Math.max(3, Math.round(line.length / step))
+  // A step so fine the points can't all be held.
+  if (n > MAX_POINTS)
+    throw new Error(`a step of ${step} m lays more than ${MAX_POINTS} points along a lap`)
   const ds = line.length / n
   const wrap = (s: number) => ((s % line.length) + line.length) % line.length
   const at = (s: number) => line.pointAt(wrap(s))

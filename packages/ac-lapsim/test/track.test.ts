@@ -39,8 +39,13 @@ describe("a track from its racing line", () => {
     expect(apex.curvature).toBeGreaterThan(0.1)
   })
 
-  it.each([0, -2, Number.NaN])("refuses a step of %s m", (step) => {
-    expect(() => trackFromLine(circle(100, "left"), step)).toThrow(/can't be laid along a lap/)
+  it.each([
+    [0, /can't be laid along a lap/],
+    [-2, /can't be laid along a lap/],
+    [Number.NaN, /can't be laid along a lap/],
+    [Number.MIN_VALUE, /lays more than 10000000 points/],
+  ])("refuses a step of %s m", (step, message) => {
+    expect(() => trackFromLine(circle(100, "left"), step)).toThrow(message)
   })
 
   it("refuses a lap too short to measure a corner over", () => {
