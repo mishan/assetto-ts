@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import type { Car, Tire } from "../src/car.js"
-import { ownSetup, type SimOptions, simulate } from "../src/sim.js"
+import { forces, ownSetup, type SimOptions, simulate } from "../src/sim.js"
 import type { LapTrack, TrackPoint } from "../src/track.js"
 import { car, flat, oneGear, track } from "./support/car.js"
 
@@ -135,7 +135,6 @@ describe("a lap, against what can be worked out by hand", () => {
         ? [{ i, v, a: (next * next - v * v) / (2 * step) }]
         : []
     })
-  /** A hairpin, then a straight long enough to speed up on and brake from. */
   /** Every step of slowing for the hairpin, bar the first, where speeding up meets it, is at `decel`. */
   const expectBraking = (speed: number[], decel: number) => {
     const slowing = speed.flatMap((v, i) => {
@@ -147,6 +146,7 @@ describe("a lap, against what can be worked out by hand", () => {
     expect(slowing.length).toBeGreaterThan(20)
     for (const x of slowing.slice(1)) expect(x / decel).toBeCloseTo(1, 2)
   }
+  /** A hairpin, then a straight long enough to speed up on and brake from. */
   const hairpinThen = (meters: number) =>
     track([...Array(16).fill({ ...flat, curvature: 1 / 10 }), ...Array(meters / 2).fill(flat)])
 
@@ -285,15 +285,64 @@ describe("a lap, against what can be worked out by hand", () => {
 
   it.each([
     // Even weight, no load transfer, 1.2 grip; 90% of the braking on the front.
-    ["with ABS, each axle to its own grip", true, 1.2],
+    // Wheels at their grip are slowed by their brakes; the rest by the tires.
+    ["with ABS, each axle to its own grip", true, 1.2 * G],
     [
       "without, only until the front locks, the bias setting the rear's share",
       false,
-      (0.5 * 1.2) / 0.9,
+      ((0.5 * 1.2 * G) / 0.9) * (1000 / (1000 + (2 * 1.4) / 0.3 ** 2)),
     ],
-  ])("brakes %s", (_, abs, g) => {
-    const c = gripLimited({ cgHeight: 0, brakes: { maxTorque: 1e5, frontShare: 0.9 }, abs })
-    expectBraking(lap(c, hairpinThen(400)).speed, g * G)
+  ])("brakes %s", (_, abs, decel) => {
+    const c = gripLimited(
+      { cgHeight: 0, brakes: { maxTorque: 1e5, frontShare: 0.9 }, abs },
+      { angularInertia: 1.4 },
+    )
+    expectBraking(lap(c, hairpinThen(400)).speed, decel)
+  })
+
+  it("without ABS, brakes at the one deceleration whose load transfer allows it", () => {
+    // Front-heavy and grippy, 70% front: the rear locks first, and loses grip
+    // as load moves forward. Rear grip 1.7 x (0.38 g - d x 0.5 / 2.6) is 30% of d.
+    const c = gripLimited(
+      {
+        drive: "FWD",
+        frontWeight: 0.62,
+        cgHeight: 0.5,
+        wheelbase: 2.6,
+        brakes: { maxTorque: 1e5, frontShare: 0.7 },
+      },
+      { dxRef: 1.7, dyRef: 1.7 },
+    )
+    const d = (1.7 * 0.38 * G) / 0.3 / (1 + (1.7 * 0.5) / 2.6 / 0.3)
+    expectBraking(lap(c, hairpinThen(400)).speed, d)
+  })
+
+  it.each([
+    ["front", 1],
+    ["rear", 0],
+  ])("brakes with the %s brakes alone, the other axle rolling free", (_, frontShare) => {
+    const c = gripLimited(
+      { cgHeight: 0.5, brakes: { maxTorque: 1e5, frontShare } },
+      { lsExpX: 0.8, lsExpY: 0.8 },
+    )
+    const { time, speed } = lap(c, hairpinThen(400))
+    expect(Number.isFinite(time)).toBe(true)
+    expect(Math.max(...speed)).toBeGreaterThan(2 * Math.min(...speed))
+  })
+
+  it("flies over a crest on a straight rather than braking for it", () => {
+    // Unloaded past 54 m/s by a crest of 300 m radius: no turn needs grip there.
+    const pts = [...Array(450).fill(flat), ...Array(50).fill({ ...flat, vertical: -1 / 300 })]
+    const c = car({})
+    const f = forces(c, ownSetup(c))
+    const { speed } = lap(c, track(pts))
+    expect(Math.max(...speed)).toBeGreaterThan(60)
+    for (let i = 1; i < speed.length; i++) {
+      const slowing = (speed[i - 1]! ** 2 - speed[i]! ** 2) / (2 * 2)
+      expect(slowing).toBeLessThanOrEqual(
+        (f.drag(speed[i - 1]!) + f.rolling(speed[i - 1]!)) / c.mass + 1e-6,
+      )
+    }
   })
 
   it("takes a tire's grip by load from its tables, when it has them", () => {
@@ -601,10 +650,10 @@ describe("every lap, over random cars and tracks", () => {
       expect(lap(c, t, { drag: 1.3 }).time).toBeGreaterThanOrEqual(base - 1e-9)
       expect(lap(c, t, { tow: 0.3 }).time).toBeLessThanOrEqual(base + 1e-9)
       // Weight adds grip too: a car the tires hold back can pull harder for it
-      // against the same drag, as over a crest. With grip to spare it only costs.
-      const spare = { grip: 3 }
-      expect(lap(c, t, { ...spare, ballast: 100 }).time).toBeGreaterThanOrEqual(
-        lap(c, t, spare).time - 1e-9,
+      // against the same aero drag. Without aero drag it only costs.
+      const still = { drag: 0 }
+      expect(lap(c, t, { ...still, ballast: 100 }).time).toBeGreaterThanOrEqual(
+        lap(c, t, still).time - 1e-9,
       )
       expect(lap({ ...c, shiftUpMs: c.shiftUpMs + 200 }, t).time).toBeGreaterThanOrEqual(
         base - 1e-9,

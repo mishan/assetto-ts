@@ -298,8 +298,14 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
     // Inline as "(load=grip|load=grip)", or the name of a .lut file.
     const table = (key: string): Lut | undefined => {
       const raw = str("tyres.ini", s, key)
-      const inline = raw && /^\((.*)\)$/.exec(raw)
-      if (!raw || !inline) return raw ? curve(raw) : undefined
+      if (!raw) return undefined
+      const inline = /^\((.*)\)$/.exec(raw)
+      if (!inline) {
+        if (/\.lut$/i.test(raw) && has(raw)) return curve(raw)
+        return fail(
+          `tyres.ini ${s}.${key} is "${raw}": neither a table in parentheses nor a .lut file the car has`,
+        )
+      }
       const lines = inline[1]!.split("|").map((p) => p.replace("=", "|"))
       try {
         return parseLut(lines.join("\n"), `tyres.ini ${s}.${key}`, warn)
@@ -394,6 +400,12 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
       tires.rear.radius -
       num("suspensions.ini", "REAR", "BASEY")) /
     2
+  const absPresent =
+    has("electronics.ini") && str("electronics.ini", "ABS", "PRESENT") !== undefined
+      ? num("electronics.ini", "ABS", "PRESENT")
+      : 0
+  if (absPresent !== 0 && absPresent !== 1)
+    warn(`electronics.ini ABS.PRESENT is ${absPresent}; read as present`)
   return {
     name,
     mass: num("car.ini", "BASIC", "TOTALMASS"),
@@ -426,10 +438,7 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
       maxTorque: num("brakes.ini", "DATA", "MAX_TORQUE"),
       frontShare: num("brakes.ini", "DATA", "FRONT_SHARE"),
     },
-    abs:
-      has("electronics.ini") &&
-      str("electronics.ini", "ABS", "PRESENT") !== undefined &&
-      num("electronics.ini", "ABS", "PRESENT") === 1,
+    abs: absPresent !== 0,
     warnings,
   }
 }

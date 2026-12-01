@@ -193,8 +193,18 @@ describe("a car's data", () => {
     ["no electronics.ini", undefined, false],
     ["ABS not present", "[ABS]\nPRESENT=0\n", false],
     ["ABS present", "[ABS]\nPRESENT=1\n", true],
+    ["no [ABS]", "[TC]\nPRESENT=1\n", false],
   ])("reads ABS from %s", (_, electronics, abs) => {
-    expect(read({ "electronics.ini": electronics }).abs).toBe(abs)
+    const car = read({ "electronics.ini": electronics })
+    expect([car.abs, car.warnings]).toEqual([abs, []])
+  })
+
+  it("reads an ABS value other than 0 or 1 as present, and says so", () => {
+    const car = read({ "electronics.ini": "[ABS]\nPRESENT=2\n" })
+    expect([car.abs, car.warnings]).toEqual([
+      true,
+      ["electronics.ini ABS.PRESENT is 2; read as present"],
+    ])
   })
 
   it.each([
@@ -292,7 +302,7 @@ describe("a car's data", () => {
     expect(car.warnings).toEqual(warnings)
   })
 
-  it.each([
+  it.each<[string, Record<string, string | undefined>, RegExp]>([
     [
       "tires older than version 10",
       { "tyres.ini": "[HEADER]\nVERSION=7\n" },
@@ -339,6 +349,14 @@ describe("a car's data", () => {
       { "car.ini": "[BASIC]\n[FUEL]\nFUEL=30\nMAX_FUEL=60\n" },
       /car\.ini has no usable BASIC\.TOTALMASS/,
     ],
+    ...["1.7", "(0=2|5000=1", "grip.lut"].map(
+      (value) =>
+        [
+          `a grip table that is ${value}`,
+          { "tyres.ini": CAR["tyres.ini"]!.replace("[FRONT_1]", `[FRONT_1]\nDY_CURVE=${value}`) },
+          /tyres\.ini FRONT_1\.DY_CURVE is .*: neither a table in parentheses nor a \.lut file the car has/,
+        ] satisfies [string, Record<string, string | undefined>, RegExp],
+    ),
   ])("refuses %s, naming the car and the file", (_, over, message) => {
     expect(() => read(over)).toThrow(CarDataError)
     expect(() => read(over)).toThrow(new RegExp(`^touring: ${message.source}`))
