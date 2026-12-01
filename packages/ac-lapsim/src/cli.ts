@@ -119,8 +119,9 @@ function checked(read: unknown, file: string): Partial<Calibration> {
       !(typeof c[key] === "number" && Number.isFinite(c[key]) && c[key] > 0)
     )
       throw wrong(`${key} isn't a positive number`)
-  const tow = c.tow as { x?: unknown; y?: unknown } | undefined
+  const tow = c.tow as { x?: unknown; y?: unknown } | null | undefined
   if (tow !== undefined) {
+    if (typeof tow !== "object" || tow === null) throw wrong("tow isn't a curve")
     const numbers = (v: unknown) =>
       Array.isArray(v) &&
       v.length > 0 &&

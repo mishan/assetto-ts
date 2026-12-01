@@ -74,6 +74,7 @@ describe("the command line", () => {
     [{ power: "fast" }, /power isn't a positive number/],
     [{ drag: -1 }, /drag isn't a positive number/],
     [{ tow: { x: [5, 15], y: [0.2] } }, /tow isn't two lists of numbers/],
+    [{ tow: null }, /tow isn't a curve/],
     [null, /isn't a calibration/],
   ])(
     "exits 1 on a calibration %j that isn't one, naming the file",
