@@ -3,80 +3,10 @@ import { describe, expect, it } from "vitest"
 import type { Car, Tire } from "../src/car.js"
 import { ownSetup, type SimOptions, simulate } from "../src/sim.js"
 import type { LapTrack, TrackPoint } from "../src/track.js"
+import { car, flat, oneGear, track } from "./support/car.js"
 
 const G = 9.81
 
-function tire(o: Partial<Tire> = {}): Tire {
-  return {
-    radius: 0.3,
-    width: 0.2,
-    dxRef: 1.2,
-    dyRef: 1.2,
-    fz0: 3000,
-    lsExpX: 1,
-    lsExpY: 1,
-    rollingResistance0: 0,
-    rollingResistance1: 0,
-    frictionLimitAngle: 0,
-    ...o,
-  }
-}
-
-/** A car whose every number is chosen, so a result can be worked out by hand. */
-function car(o: Partial<Car> = {}, t: Partial<Tire> = {}): Car {
-  return {
-    name: "test",
-    mass: 1000,
-    fuel: { liters: 0, max: 60 },
-    frontWeight: 0.5,
-    wheelbase: 2.5,
-    cgHeight: 0.45,
-    drive: "RWD",
-    engine: { torque: { x: [0, 10000], y: [200, 200] }, limiter: 20000, idle: 0, turbos: [] },
-    gears: {
-      kind: "each",
-      gears: [3, 2, 1.5, 1.2, 1].map((r) => ({
-        choices: [{ label: "", ratio: r }],
-        own: r,
-        default: 0,
-        snapped: false,
-      })),
-    },
-    final: { choices: [{ label: "", ratio: 4 }], own: 4, default: 0, snapped: false },
-    shiftUpMs: 0,
-    wings: [
-      {
-        name: "BODY",
-        position: [0, 0, 0],
-        chord: 1,
-        span: 2,
-        angle: 0,
-        clGain: 0,
-        cdGain: 0.3,
-        cl: undefined,
-        cd: { x: [0], y: [1] },
-        clHeight: undefined,
-        cdHeight: undefined,
-      },
-    ],
-    tires: { front: tire(t), rear: tire(t) },
-    brakes: { maxTorque: 3000, frontShare: 0.6 },
-    warnings: [],
-    ...o,
-  }
-}
-
-/** A gearbox with a single ratio of 1, so a test's numbers stay round. */
-const oneGear: Car["gears"] = {
-  kind: "each",
-  gears: [{ choices: [{ label: "", ratio: 1 }], own: 1, default: 0, snapped: false }],
-}
-const track = (points: Omit<TrackPoint, "s">[], step = 2): LapTrack => ({
-  length: points.length * step,
-  step,
-  points: points.map((p, i) => ({ s: i * step, ...p })),
-})
-const flat = { curvature: 0, bank: 0, grade: 0 }
 const circle = (r: number, bank = 0) =>
   track(
     Array.from({ length: Math.round((2 * Math.PI * r) / 2) }, () => ({
@@ -116,7 +46,13 @@ describe("a lap, against what can be worked out by hand", () => {
 
   it("stops at the limiter when the gearing is too short for the drag", () => {
     const c = car({
-      engine: { torque: { x: [0, 10000], y: [200, 200] }, limiter: 6000, idle: 0, turbos: [] },
+      engine: {
+        torque: { x: [0, 10000], y: [200, 200] },
+        limiter: 6000,
+        idle: 0,
+        inertia: 0,
+        turbos: [],
+      },
     })
     const v = ((6000 * 2 * Math.PI) / 60) * (0.3 / 4)
     expect(top(c, straight(20000))).toBeCloseTo(v, 0)
@@ -179,7 +115,13 @@ describe("a lap, against what can be worked out by hand", () => {
     car(
       {
         gears: oneGear,
-        engine: { torque: { x: [0, 1e6], y: [20000, 20000] }, limiter: 1e6, idle: 0, turbos: [] },
+        engine: {
+          torque: { x: [0, 1e6], y: [20000, 20000] },
+          limiter: 1e6,
+          idle: 0,
+          inertia: 0,
+          turbos: [],
+        },
         wings: [],
         ...o,
       },
@@ -267,7 +209,13 @@ describe("a lap, against what can be worked out by hand", () => {
     const c = car(
       {
         gears: oneGear,
-        engine: { torque: { x: [0, 1e6], y: [112.5, 112.5] }, limiter: 1e6, idle: 0, turbos: [] },
+        engine: {
+          torque: { x: [0, 1e6], y: [112.5, 112.5] },
+          limiter: 1e6,
+          idle: 0,
+          inertia: 0,
+          turbos: [],
+        },
         wings: [],
       },
       { frictionLimitAngle: 8 },
@@ -342,6 +290,7 @@ describe("a lap, against what can be worked out by hand", () => {
         torque: { x: [0, 10000], y: [200, 200] },
         limiter: 20000,
         idle: 0,
+        inertia: 0,
         turbos: [{ maxBoost: 0.8, wastegate: 0.5, referenceRpm: 1000, gamma: 1 }],
       },
     })
@@ -358,6 +307,7 @@ describe("a lap, against what can be worked out by hand", () => {
         torque: { x: [0, 20000], y: [200, 200] },
         limiter: rpm / 0.95,
         idle: 0,
+        inertia: 0,
         turbos: [],
       },
     })
@@ -371,6 +321,7 @@ describe("a lap, against what can be worked out by hand", () => {
         torque: { x: [0, 1000, 20000], y: [0, 200, 200] },
         limiter: 20000,
         idle: 1000,
+        inertia: 0,
         turbos: [],
       },
     })
@@ -408,6 +359,32 @@ describe("a lap, against what can be worked out by hand", () => {
     expect(() => lap(car({ wings: [] }, { dxRef: 0.3, dyRef: 0.3 }), steep)).toThrow(
       /no speed holds the car 0 m/,
     )
+  })
+
+  it("speeds up the wheels, engine and gearbox along with the car", () => {
+    // 2667 N of drive and nothing against it; 4 wheels of 1 kg m^2 on 0.3 m, and
+    // 0.12 kg m^2 turning at 13.3 radians a meter.
+    const c = car(
+      {
+        gears: oneGear,
+        wings: [],
+        gearboxInertia: 0.02,
+        engine: {
+          torque: { x: [0, 1e6], y: [200, 200] },
+          limiter: 1e6,
+          idle: 0,
+          inertia: 0.1,
+          turbos: [],
+        },
+      },
+      { angularInertia: 1, dxRef: 3, dyRef: 3 },
+    )
+    const seen = accelerations(lap(c, hairpinThen(400)).speed, 2).filter(
+      (x) => x.i > 20 && x.i < 100,
+    )
+    expect(seen.length).toBeGreaterThan(50)
+    for (const { a } of seen)
+      expect(a).toBeCloseTo(2667 / (1000 + 4 / 0.09 + 0.12 * (4 / 0.3) ** 2), 2)
   })
 
   it("refuses a setup with no gears", () => {
@@ -450,6 +427,7 @@ function randomCase(seed: number): { c: Car; t: LapTrack } {
         },
         limiter: between(6500, 9000),
         idle: 0,
+        inertia: 0,
         turbos: [],
       },
       shiftUpMs: between(0, 200),

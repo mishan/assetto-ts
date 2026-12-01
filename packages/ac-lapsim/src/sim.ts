@@ -18,7 +18,7 @@
  */
 
 import { type Car, lut, type Tire } from "./car.js"
-import type { LapTrack } from "./track.js"
+import type { LapTrack, TrackPoint } from "./track.js"
 
 const G = 9.81
 const AIR_DENSITY = 1.2
@@ -63,7 +63,20 @@ export function ownSetup(car: Car): Setup {
   return { gears, final: car.final.own }
 }
 
-export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions = {}): Lap {
+/** How the track leans and turns at a point, as the forces need it. */
+export interface Shape {
+  cos: number
+  sin: number
+  k: number
+  slope: number
+}
+
+export function shape(p: TrackPoint): Shape {
+  return { cos: Math.cos(p.bank), sin: Math.sin(p.bank), k: p.curvature, slope: Math.atan(p.grade) }
+}
+
+/** The forces on a car in a setup, shared by a lap and by a calibration against real ones. */
+export function forces(car: Car, setup: Setup, o: SimOptions = {}) {
   if (setup.gears.length === 0) throw new Error("a setup needs at least one gear")
   const m = car.mass + (o.fuel ?? car.fuel.liters) * FUEL_KG_PER_L + (o.ballast ?? 0)
   const power = o.power ?? 1
@@ -113,23 +126,75 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
   const lateralCapacity = (front: number, rear: number) =>
     2 * (mu(car.tires.front, front, true) * front + mu(car.tires.rear, rear, true) * rear)
 
-  const { points, step: ds } = track
-  const n = points.length
-  const geometry = points.map((p) => ({
-    cos: Math.cos(p.bank),
-    sin: Math.sin(p.bank),
-    k: p.curvature,
-    slope: Math.atan(p.grade),
-  }))
   /** Acceleration toward the line's left the tires must supply at v, and the surface's normal acceleration. */
-  const need = (i: number, v: number) => {
-    const p = geometry[i]!
+  const need = (p: Shape, v: number) => {
     const centripetal = v * v * p.k
     return {
       lateral: centripetal * p.cos - G * p.sin * Math.cos(p.slope),
       normal: G * p.cos * Math.cos(p.slope) + centripetal * p.sin,
     }
   }
+  const overall = setup.gears.map((g) => g * setup.final)
+  const rpmAt = (v: number, gear: number) => (v / radius) * overall[gear]! * (60 / (2 * Math.PI))
+  // Below idle the clutch slips and holds the engine there, as pulling away does.
+  const torque = (engineRpm: number) => {
+    const rpm = Math.max(engineRpm, car.engine.idle)
+    const boost = car.engine.turbos.reduce(
+      (b, t) =>
+        b + Math.min(t.wastegate, t.maxBoost * Math.min(1, (rpm / t.referenceRpm) ** t.gamma)),
+      0,
+    )
+    return lut(car.engine.torque, rpm) * (1 + boost) * power
+  }
+  /** Drive force at the wheels in a gear, up to the limiter. */
+  const force = (v: number, gear: number) =>
+    (torque(Math.min(rpmAt(v, gear), car.engine.limiter)) * overall[gear]!) / radius
+  /** The tires' slip drag at v, holding speed. */
+  const slip = (p: Shape, v: number) => {
+    const { lateral, normal } = need(p, v)
+    const [f, r] = loads(v, normal, 0)
+    const use = Math.min(1, Math.abs(m * lateral) / Math.max(1e-9, lateralCapacity(f, r)))
+    return cornering(m * Math.abs(lateral), use, car)
+  }
+  const climb = (p: Shape) => m * G * Math.sin(p.slope)
+  const wheels =
+    2 *
+    (car.tires.front.angularInertia / car.tires.front.radius ** 2 +
+      car.tires.rear.angularInertia / car.tires.rear.radius ** 2)
+  /**
+   * The mass a change of speed moves: the car's, the wheels' turning, and the
+   * engine's and gearbox's turning through gearing of `k` radians a meter
+   * (none with the clutch out).
+   */
+  const inertial = (k: number) => m + wheels + (car.engine.inertia + car.gearboxInertia) * k * k
+  /** The engine's radians a meter in a gear. */
+  const gearing = (gear: number) => (rpmAt(1, gear) * 2 * Math.PI) / 60
+  return {
+    m,
+    inertial,
+    gearing,
+    overall,
+    rpmAt,
+    torque,
+    force,
+    drag,
+    rolling,
+    loads,
+    mu,
+    lateralCapacity,
+    need,
+    slip,
+    climb,
+  }
+}
+
+export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions = {}): Lap {
+  const model = forces(car, setup, o)
+  const { m, overall, rpmAt, force, drag, rolling, loads, mu, lateralCapacity } = model
+  const { points, step: ds } = track
+  const n = points.length
+  const geometry = points.map(shape)
+  const need = (i: number, v: number) => model.need(geometry[i]!, v)
   /** Share of the tires' lateral grip in use at v, at zero longitudinal acceleration. */
   const lateralUse = (i: number, v: number) => {
     const { lateral, normal } = need(i, v)
@@ -158,21 +223,6 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
     return lo
   })
 
-  const overall = setup.gears.map((g) => g * setup.final)
-  const rpmAt = (v: number, gear: number) => (v / radius) * overall[gear]! * (60 / (2 * Math.PI))
-  // Below idle the clutch slips and holds the engine there, as pulling away does.
-  const torque = (engineRpm: number) => {
-    const rpm = Math.max(engineRpm, car.engine.idle)
-    const boost = car.engine.turbos.reduce(
-      (b, t) =>
-        b + Math.min(t.wastegate, t.maxBoost * Math.min(1, (rpm / t.referenceRpm) ** t.gamma)),
-      0,
-    )
-    return lut(car.engine.torque, rpm) * (1 + boost) * power
-  }
-  /** Drive force at the wheels in a gear, up to the limiter. */
-  const force = (v: number, gear: number) =>
-    (torque(Math.min(rpmAt(v, gear), car.engine.limiter)) * overall[gear]!) / radius
   /** The same, but none from a gear already on its limiter, so the choice moves up. */
   const drive = (v: number, gear: number) =>
     rpmAt(v, gear) >= car.engine.limiter * (1 - 1e-9) ? 0 : force(v, gear)
@@ -234,7 +284,7 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
       rolling(v) +
       cornering(m * Math.abs(lateral), use, car) +
       m * G * Math.sin(geometry[i]!.slope)
-    a = (push - resist) / m
+    a = (push - resist) / model.inertial(shifting > 0 ? 0 : model.gearing(gear))
     const dt = ds / Math.max(v, 0.1)
     shifting = Math.max(0, shifting - dt)
     const next = Math.sqrt(Math.max(0, v * v + 2 * a * ds))
@@ -268,7 +318,8 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
         rolling(vi) +
         cornering(m * Math.abs(lateral), use, car) +
         m * G * Math.sin(geometry[i]!.slope)) /
-      m
+      // Braking, the engine's spinning down isn't counted: its own drag is left out too.
+      model.inertial(0)
     const allowed = Math.sqrt(Math.max(0, vi * vi + 2 * most * ds))
     decel = allowed < speed[i]! ? most : 0
     speed[i] = Math.min(speed[i]!, allowed)

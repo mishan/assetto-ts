@@ -172,6 +172,15 @@ describe("the gearing a car ran", () => {
     expect(big.matched[0]!.error).toBeGreaterThan(0.01)
   })
 
+  it("doesn't let a few groups that fit nothing move the tire size the rest agree on", () => {
+    const good = Array.from({ length: 5 }, () => turnsPerMeter(run([3, 1.9, 1.15], 3.6, 0.99)))
+    // Turning 2 to 4% faster than any legal gearing allows, as a slipping clutch would.
+    const bad = [1.02, 1.03, 1.04, 1.02, 1.03, 1.04].map((slip) =>
+      turnsPerMeter(run([3, 1.9, 1.15], 3.6, 0.99).map((x) => ({ ...x, rpm: x.rpm * slip }))),
+    )
+    expect(matchGearing(car, [...good, ...bad]).radiusFactor).toBeCloseTo(0.99, 3)
+  })
+
   it("says nothing fits a group with no gear seen, and lets it decide nothing", () => {
     const seen = turnsPerMeter(run([3, 1.9, 1.15], 3.6, 0.99))
     const { radiusFactor, matched } = matchGearing(car, [new Map(), seen])

@@ -18,12 +18,16 @@ export interface Sample {
   rpm: number
   /** Forward gear, 1 for first; 0 for neutral, -1 for reverse. AC reports each one higher. */
   gear: number
+  /** Throttle, 0 to 1, when the source reports it. */
+  gas?: number
 }
 
 export interface LapSample extends Sample {
   /** Meters along the lap. */
   s: number
   speed: number
+  /** Meters off the racing line, positive to the left; on it when absent. */
+  lateral?: number
 }
 
 export interface RealLap {
@@ -45,15 +49,7 @@ const MAX_GAP_S = 0.5
  * before its first crossing and after its last isn't a lap.
  */
 export function splitLaps(line: Track, samples: readonly Sample[]): RealLap[] {
-  // Each sample searched for near the last, so where the track passes close
-  // to itself a car stays on its own stretch; after a gap, anywhere.
-  let near: number | undefined
-  const placed = samples.map((x, i) => {
-    const seen = i > 0 && x.t - samples[i - 1]!.t <= MAX_GAP_S
-    const p = line.project(x.pos, seen ? near : undefined)
-    near = p.index
-    return { ...x, s: p.s, speed: Math.hypot(...x.vel), off: p.offTrack }
-  })
+  const placed = place(line, samples)
   const laps: RealLap[] = []
   let current: (typeof placed)[number][] | undefined
   let start = 0
@@ -92,6 +88,21 @@ export function splitLaps(line: Track, samples: readonly Sample[]): RealLap[] {
   return laps
 }
 
+/**
+ * One car's samples, in time order, put on the track: each searched for near
+ * the last, so where the track passes close to itself a car stays on its own
+ * stretch; after a gap, anywhere. `off` is meters past the edge.
+ */
+export function place(line: Track, samples: readonly Sample[]): (LapSample & { off: number })[] {
+  let near: number | undefined
+  return samples.map((x, i) => {
+    const seen = i > 0 && x.t - samples[i - 1]!.t <= MAX_GAP_S
+    const p = line.project(x.pos, seen ? near : undefined)
+    near = p.index
+    return { ...x, s: p.s, speed: Math.hypot(...x.vel), lateral: p.lateral, off: p.offTrack }
+  })
+}
+
 /** The lap's speed at each distance in `at` (meters along, ascending), between the nearest samples. */
 export function speedAlong(lap: RealLap, at: readonly number[]): number[] {
   const { samples } = lap
@@ -105,6 +116,9 @@ export function speedAlong(lap: RealLap, at: readonly number[]): number[] {
     return a.speed + (b.speed - a.speed) * w
   })
 }
+
+/** A group missing every legal gearing by more than this share counts no further against a tire size. */
+const OUTLIER = 0.01
 
 /** Steadier than this, m/s^2, and a driven tire isn't slipping enough to read. */
 const STEADY = 0.3
@@ -200,7 +214,12 @@ export function matchGearing(
   // engine exactly the same.
   for (let step = 0; step <= 500; step++) {
     const factor = 1 - step * 0.0001
-    const total = groups.reduce((sum, g) => (g.size ? sum + fit(g, factor).error ** 2 : sum), 0)
+    // Each group's miss counts up to a point, so a few that fit nothing (a
+    // pit lane's low gears, a slipping clutch) can't outvote the rest.
+    const total = groups.reduce(
+      (sum, g) => (g.size ? sum + Math.min(fit(g, factor).error, OUTLIER) ** 2 : sum),
+      0,
+    )
     if (total < bestTotal) {
       bestTotal = total
       bestFactor = factor

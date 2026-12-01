@@ -11,12 +11,13 @@ const CAR: Record<string, string> = {
   "car.ini": "[BASIC]\nTOTALMASS=1050\n[FUEL]\nFUEL=30\nMAX_FUEL=60\n",
   "suspensions.ini":
     "[BASIC]\nWHEELBASE=2.559\nCG_LOCATION=0.582\n[FRONT]\nBASEY=-0.144\n[REAR]\nBASEY=-0.130\n",
-  "engine.ini": "[HEADER]\nPOWER_CURVE=power.lut\n[ENGINE_DATA]\nLIMITER=8500\nMINIMUM=900\n",
+  "engine.ini":
+    "[HEADER]\nPOWER_CURVE=power.lut\n[ENGINE_DATA]\nLIMITER=8500\nMINIMUM=900\nINERTIA=0.05\n",
   "power.lut": "0|82\n4000|210 ; a comment\n8500|238\n",
   "drivetrain.ini": [
     "[TRACTION]\nTYPE=FWD",
     "[GEARS]\nCOUNT=3\nGEAR_1=2.9\nGEAR_2=1.8\nGEAR_3=1.238\nFINAL=3.462",
-    "[GEARBOX]\nCHANGE_UP_TIME=90",
+    "[GEARBOX]\nCHANGE_UP_TIME=90\nINERTIA=0.014",
   ].join("\n"),
   "setup.ini": [
     "[GEARS]\nUSE_GEARSET=0",
@@ -54,7 +55,7 @@ const CAR: Record<string, string> = {
 function tire(section: string, grip: number): string {
   return (
     `[${section}]\nRADIUS=0.325\nWIDTH=0.208\nDX_REF=${grip}\nDY_REF=${grip}\nFZ0=3243\n` +
-    "LS_EXPX=0.7609\nLS_EXPY=0.7441\nROLLING_RESISTANCE_0=7\nROLLING_RESISTANCE_1=0.001063\nFRICTION_LIMIT_ANGLE=7.97"
+    "LS_EXPX=0.7609\nLS_EXPY=0.7441\nROLLING_RESISTANCE_0=7\nROLLING_RESISTANCE_1=0.001063\nFRICTION_LIMIT_ANGLE=7.97\nANGULAR_INERTIA=1.45"
   )
 }
 
@@ -198,6 +199,9 @@ describe("a car's data", () => {
       car.engine.turbos,
     ]).toEqual([1050, { liters: 30, max: 60 }, 0.582, "FWD", 8500, []])
     expect(car.cgHeight).toBeCloseTo(0.325 + 0.137, 6)
+    expect([car.engine.inertia, car.gearboxInertia, car.tires.front.angularInertia]).toEqual([
+      0.05, 0.014, 1.45,
+    ])
     expect(car.warnings).toEqual([])
   })
 
