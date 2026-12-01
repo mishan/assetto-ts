@@ -421,16 +421,26 @@ describe("a lap, against what can be worked out by hand", () => {
     expectBraking(simulate(c, { ...ownSetup(c), frontShare: 0.5 }, hairpinThen(400)).speed, 1.2 * G)
   })
 
-  it("burns rpm x throttle x CONSUMPTION / 1000 liters a second, at the throttle that holds its speed", () => {
-    // Round a 100 m circle at its limit: the throttle holds 0.36 v^2 of drag
-    // against 200 Nm x 4 / 0.3 m, at the rpm of that speed in its one gear.
-    const c = car({ gears: oneGear, fuel: { liters: 0, max: 60, consumption: 0.003 } })
-    const lapped = lap(c, circle(100))
-    const v = lapped.speed[0]!
-    const rpm = (v / 0.3) * 4 * (60 / (2 * Math.PI))
-    const gas = (0.36 * v * v) / ((200 * 4) / 0.3)
-    expect(lapped.fuel).toBeCloseTo((rpm * gas * 0.003 * lapped.time) / 1000, 4)
-  })
+  it.each([
+    ["the rpm of its speed", 0],
+    ["idle, above the rpm of its speed, as the clutch slips", 9000],
+  ])(
+    "burns rpm x throttle x CONSUMPTION / 1000 liters a second at %s, at the throttle that holds its speed",
+    (_, idle) => {
+      // Round a 100 m circle at its limit: the throttle holds 0.36 v^2 of drag
+      // against 200 Nm x 4 / 0.3 m, at the rpm of that speed in its one gear.
+      const c = car({
+        gears: oneGear,
+        fuel: { liters: 0, max: 60, consumption: 0.003 },
+        engine: { ...car().engine, idle },
+      })
+      const lapped = lap(c, circle(100))
+      const v = lapped.speed[0]!
+      const rpm = Math.max(idle, (v / 0.3) * 4 * (60 / (2 * Math.PI)))
+      const gas = (0.36 * v * v) / ((200 * 4) / 0.3)
+      expect(lapped.fuel).toBeCloseTo((rpm * gas * 0.003 * lapped.time) / 1000, 4)
+    },
+  )
 
   it.each<[string, () => Car]>([
     ["the engine sets the pull", () => car({ wings: [] })],

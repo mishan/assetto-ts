@@ -468,8 +468,9 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
     const throttle =
       onLimiter || spinning ? 1 : Math.min(1, Math.max(0, wanted / Math.max(1e-9, force(v, gear))))
     gas.push(throttle)
-    fuel +=
-      (Math.min(rpm[i]!, car.engine.limiter) * throttle * (car.fuel.consumption ?? 0) * dt) / 1000
+    // Below idle the clutch slips and the engine turns at idle, as forces take it.
+    const engine = Math.min(Math.max(rpm[i]!, car.engine.idle), car.engine.limiter)
+    fuel += (engine * throttle * (car.fuel.consumption ?? 0) * dt) / 1000
   }
   return {
     time,

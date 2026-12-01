@@ -208,16 +208,22 @@ function fuelFor(car: Car, lap: Lap, towLap: Lap | undefined, numbers: Record<st
     `fuel for ${laps} laps and one in reserve, ${Math.round((FUEL_MARGIN - 1) * 100)}% over the sim's burn of ${perLap.toFixed(2)} l a lap`,
   ]
   const range = car.ranges.fuel
-  const most = Math.min(range?.max ?? Number.POSITIVE_INFINITY, car.fuel.max)
+  // The most the car takes that the setup offers: its MAX where the tank holds
+  // it, else the last step under the tank.
+  const most = !range
+    ? car.fuel.max
+    : range.max <= car.fuel.max
+      ? range.max
+      : range.min + Math.floor((car.fuel.max - range.min) / range.step + 1e-9) * range.step
   if (liters > most)
     assumptions.push(`the race needs ${liters.toFixed(1)} l, more than the car takes: a stop`)
   const values: Record<string, number> = {}
-  if (range) {
+  if (range && most >= range.min) {
     const set = Math.max(
       range.min,
       range.min + Math.ceil((liters - range.min) / range.step - 1e-9) * range.step,
     )
     values[range.setting] = Math.min(set, most)
-  }
+  } else if (range) assumptions.push("no fuel: the tank holds less than the setup's least")
   return { fuel: { perLap, laps, liters }, values, assumptions }
 }
