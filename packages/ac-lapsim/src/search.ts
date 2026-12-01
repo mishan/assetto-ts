@@ -6,6 +6,7 @@
 
 import { type Car, type Lut, lut, type RatioSetting } from "./car.js"
 import { type Lap, type Setup, type SimOptions, simulate } from "./sim.js"
+import { type Candidate, pick } from "./pick.js"
 import type { LapTrack } from "./track.js"
 
 export interface SearchOptions extends SimOptions {
@@ -30,8 +31,6 @@ export interface Found {
   assumptions: string[]
 }
 
-/** Laps closer than this, seconds, are as fast; the choice nearer the car's own wins. */
-const TIE = 0.01
 const MAX_ROUNDS = 20
 
 export function optimize(car: Car, track: LapTrack, o: SearchOptions = {}): Found {
@@ -51,22 +50,28 @@ export function optimize(car: Car, track: LapTrack, o: SearchOptions = {}): Foun
 
   const final = car.final
   if (car.gears.kind === "sets") {
-    let best: { set: number; final: number; score: number; distance: number } | undefined
-    for (const [set, box] of car.gears.sets.entries())
+    const { sets } = car.gears
+    const candidates: Candidate<{ set: number; final: number }>[] = []
+    for (const [set, box] of sets.entries()) {
+      if (!falls(box.ratios)) continue
       for (const [fi, choice] of final.choices.entries()) {
         const { score } = laps({ gears: box.ratios, final: choice.ratio })
         const distance = (set === car.gears.default ? 0 : 1) + Math.abs(fi - final.default)
-        if (better(score, distance, best)) best = { set, final: fi, score, distance }
+        candidates.push({ at: { set, final: fi }, score, distance })
       }
+    }
+    if (candidates.length === 0)
+      throw new Error(`${car.name}: none of its gear sets falls from first to top`)
+    const best = pick(candidates, Math.min(...candidates.map((c) => c.score))).at
     const setup = {
-      gears: car.gears.sets[best!.set]!.ratios,
-      final: final.choices[best!.final]!.ratio,
+      gears: car.gears.sets[best.set]!.ratios,
+      final: final.choices[best.final]!.ratio,
     }
     const { alone, towed } = laps(setup)
     return {
       setup,
-      values: final.setting ? { [final.setting]: best!.final } : {},
-      gearSet: best!.set,
+      values: final.setting ? { [final.setting]: best.final } : {},
+      gearSet: best.set,
       lap: alone,
       towLap: towed,
       baseline,
@@ -86,10 +91,22 @@ export function optimize(car: Car, track: LapTrack, o: SearchOptions = {}): Foun
     gears: gears.map((g, i) => g.choices[at[i]!]!.ratio),
     final: final.choices[at[gears.length]!]!.ratio,
   })
-  // A gearbox's ratios fall from first to top.
-  const legal = (at: number[]) => {
-    const { gears: r } = setupOf(at)
-    return r.every((x, i) => i === 0 || x < r[i - 1]!)
+  const legal = (at: number[]) => falls(setupOf(at).gears)
+  if (!legal(current)) {
+    // The choices nearest the car's own may not fall gear to gear: take each
+    // gear in turn down to the nearest that does.
+    for (let i = 1; i < gears.length; i++) {
+      const above = gears[i - 1]!.choices[current[i - 1]!]!.ratio
+      if (gears[i]!.choices[current[i]!]!.ratio < above) continue
+      const lower = gears[i]!.choices.map((c, k) => ({ k, ratio: c.ratio }))
+        .filter((c) => c.ratio < above)
+        .sort((a, b) => b.ratio - a.ratio)[0]
+      if (!lower) throw new Error(`${car.name}: no choice of gear ${i + 1} falls below gear ${i}'s`)
+      current[i] = lower.k
+    }
+    assumptions.push(
+      "the choices nearest the car's own gearing don't fall gear to gear; started from ones that do",
+    )
   }
   const distance = (at: number[]) =>
     at.reduce((d, x, i) => d + Math.abs(x - settings[i]!.default), 0)
@@ -108,28 +125,30 @@ export function optimize(car: Car, track: LapTrack, o: SearchOptions = {}): Foun
   // until a round changes nothing: it's their product that sets the speed in
   // that gear, so one at a time can stall short of it. Which gears a lap uses
   // can change as the gearing does.
-  let bestScore = score(current)
+  let fastest = score(current)
   const searched = new Set<number>()
   const fi = gears.length
   const finals = final.setting ? [...final.choices.keys()] : [current[fi]!]
   for (let round = 0; round < MAX_ROUNDS; round++) {
-    const used = new Set(laps(setupOf(current)).alone.gear.map((g) => g - 1))
+    const now = laps(setupOf(current))
+    const used = new Set([...now.alone.gear, ...(now.towed?.gear ?? [])].map((g) => g - 1))
     let changed = false
     for (const i of [...used].sort()) {
       const own = gears[i]!.setting ? [...gears[i]!.choices.keys()] : [current[i]!]
       if (gears[i]!.setting) searched.add(i)
       if (final.setting) searched.add(fi)
-      let best = { at: current, score: bestScore, distance: distance(current) }
+      const candidates: Candidate<number[]>[] = [
+        { at: current, score: score(current), distance: distance(current) },
+      ]
       for (const c of own)
         for (const f of finals) {
           const at = current.map((x, j) => (j === i ? c : j === fi ? f : x))
-          if (!legal(at)) continue
-          const s = score(at)
-          if (better(s, distance(at), best)) best = { at, score: s, distance: distance(at) }
+          if (legal(at)) candidates.push({ at, score: score(at), distance: distance(at) })
         }
-      if (best.at !== current) {
-        current = best.at
-        bestScore = best.score
+      fastest = Math.min(fastest, ...candidates.map((c) => c.score))
+      const chosen = pick(candidates, fastest).at
+      if (chosen.join() !== current.join()) {
+        current = chosen
         changed = true
       }
     }
@@ -143,13 +162,7 @@ export function optimize(car: Car, track: LapTrack, o: SearchOptions = {}): Foun
   return { setup, values, lap: alone, towLap: towed, baseline, assumptions }
 }
 
-/** Faster by more than a tie, or as fast and nearer the car's own. */
-function better(
-  score: number,
-  distance: number,
-  than: { score: number; distance: number } | undefined,
-): boolean {
-  if (!than) return true
-  if (score < than.score - TIE) return true
-  return score <= than.score + TIE && distance < than.distance
+/** A gearbox's ratios fall from first to top. */
+function falls(ratios: readonly number[]): boolean {
+  return ratios.every((x, i) => i === 0 || x < ratios[i - 1]!)
 }

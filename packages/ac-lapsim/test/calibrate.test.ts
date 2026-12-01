@@ -118,6 +118,25 @@ describe("calibrating a car's forces to real laps", () => {
     expect(found(k)).toEqual([1, 1])
   })
 
+  it("won't name power or drag when the runs near one median aren't those near the other", () => {
+    // Three runs sit near the power median and three near the drag median, but only one near both.
+    const scales = [
+      [1.1, 0.85],
+      [1.1, 1.3],
+      [1.1, 0.6],
+      [0.7, 0.85],
+      [1.5, 0.85],
+    ]
+    const k = calibrate(
+      c,
+      straight,
+      scales.map(([power, drag], i) =>
+        run({ power: power!, drag: drag!, from: 12 + i, seconds: 40 }),
+      ),
+    )
+    expect(k.unidentified).toEqual(expect.arrayContaining(["power", "drag"]))
+  })
+
   it("doesn't count a run held at one speed, which can't tell drive from drag", () => {
     // From near its top speed: it gains under 10 m/s in half a minute.
     const k = calibrate(c, straight, [
@@ -154,6 +173,12 @@ describe("calibrating a car's forces to real laps", () => {
     [
       "samples seen too far apart to read a speed change from",
       () => three(real).map((r) => after(r, garbage({ from: 30, to: 60, every: 0.6 }))),
+      straight,
+    ],
+    [
+      "samples sharing one moment, with no time between them to read a change over",
+      () =>
+        three(real).map((r) => after(r, garbage({ from: 30, to: 60, every: 0.05, frozen: true }))),
       straight,
     ],
     [
@@ -254,12 +279,18 @@ function after(run: Run, more: Run): Run {
  * Flat-out samples whose speeds say nothing true: speeding up 3 m/s^2 against
  * an rpm that would pull 0.5, from `from` to `to` m/s, a sample every `every` seconds.
  */
-function garbage(o: { from: number; to: number; every: number; rpm?: number }): Run {
+function garbage(o: {
+  from: number
+  to: number
+  every: number
+  rpm?: number
+  frozen?: boolean
+}): Run {
   const f = forces(c, setup)
   const samples: LapSample[] = []
-  for (let t = 0, v = o.from; v < o.to; t += o.every, v += 3 * o.every)
+  for (let i = 0, v = o.from; v < o.to; i++, v += 3 * o.every)
     samples.push({
-      t,
+      t: o.frozen ? 0 : i * o.every,
       pos: [0, 0, 0],
       vel: [0, 0, v],
       rpm: o.rpm ?? f.rpmAt(v, 0),

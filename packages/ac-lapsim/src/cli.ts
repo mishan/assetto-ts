@@ -48,9 +48,12 @@ export async function main(argv: string[], io: Io): Promise<number> {
   for (const name of ["tow-gap", "tow-weight", "fuel", "ballast"]) {
     const raw = values[name]
     if (raw === undefined) continue
-    const n = Number(raw)
-    if (!Number.isFinite(n) || n < 0) {
-      io.err(`--${name} needs a number of zero or more, not ${raw}\n${USAGE}`)
+    const n = raw.trim() === "" ? Number.NaN : Number(raw)
+    const most = name === "tow-weight" ? 1 : Number.POSITIVE_INFINITY
+    if (!Number.isFinite(n) || n < 0 || n > most) {
+      io.err(
+        `--${name} needs a number from 0${most === 1 ? " to 1" : " up"}, not "${raw}"\n${USAGE}`,
+      )
       return 2
     }
     numbers[name] = n
@@ -60,7 +63,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
     const car = await loadCar(values.car)
     const track = await loadTrack(values.track)
     const calibration = values.calibration
-      ? (JSON.parse(await readFile(values.calibration, "utf8")) as Partial<Calibration>)
+      ? checked(JSON.parse(await readFile(values.calibration, "utf8")), values.calibration)
       : undefined
     const o: SearchOptions = {
       ...(calibration?.power === undefined ? {} : { power: calibration.power }),
@@ -103,4 +106,31 @@ export async function main(argv: string[], io: Io): Promise<number> {
     io.err(e instanceof Error ? e.message : String(e))
     return 1
   }
+}
+
+/** A calibration as `calibrate` writes one, or an error naming the file and what's wrong. */
+function checked(read: unknown, file: string): Partial<Calibration> {
+  const c = (read ?? {}) as Record<string, unknown>
+  const wrong = (what: string) => new Error(`${file}: ${what}`)
+  if (typeof read !== "object" || read === null) throw wrong("isn't a calibration")
+  for (const key of ["power", "drag"] as const)
+    if (
+      c[key] !== undefined &&
+      !(typeof c[key] === "number" && Number.isFinite(c[key]) && c[key] > 0)
+    )
+      throw wrong(`${key} isn't a positive number`)
+  const tow = c.tow as { x?: unknown; y?: unknown } | undefined
+  if (tow !== undefined) {
+    const numbers = (v: unknown) =>
+      Array.isArray(v) &&
+      v.length > 0 &&
+      v.every((n) => typeof n === "number" && Number.isFinite(n))
+    if (
+      !numbers(tow.x) ||
+      !numbers(tow.y) ||
+      (tow.x as number[]).length !== (tow.y as number[]).length
+    )
+      throw wrong("tow isn't two lists of numbers, gaps and shares, of one length")
+  }
+  return c as Partial<Calibration>
 }

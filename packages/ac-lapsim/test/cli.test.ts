@@ -59,11 +59,32 @@ describe("the command line", () => {
     [["--track", "x"], /usage: ac-lapsim/],
     [["--car", "x", "--track", "y", "--fuel", "lots"], /--fuel needs a number/],
     [["--car", "x", "--track", "y", "--wing", "3"], /Unknown option '--wing'/],
+    [["--car", "x", "--track", "y", "--fuel", " "], /--fuel needs a number/],
+    [
+      ["--car", "x", "--track", "y", "--tow-weight", "1.5"],
+      /--tow-weight needs a number from 0 to 1/,
+    ],
   ])("refuses %j as a usage mistake, with exit code 2", async (argv, message) => {
     const { code, err } = await run(...argv)
     expect(code).toBe(2)
     expect(err).toMatch(message)
   })
+
+  it.each([
+    [{ power: "fast" }, /power isn't a positive number/],
+    [{ drag: -1 }, /drag isn't a positive number/],
+    [{ tow: { x: [5, 15], y: [0.2] } }, /tow isn't two lists of numbers/],
+    [null, /isn't a calibration/],
+  ])(
+    "exits 1 on a calibration %j that isn't one, naming the file",
+    async (calibration, message) => {
+      const file = join(dir, "broken.json")
+      await writeFile(file, JSON.stringify(calibration))
+      const { code, err } = await run("--car", carDir, "--track", layout, "--calibration", file)
+      expect(code).toBe(1)
+      expect(err).toMatch(new RegExp(`broken\\.json: ${message.source}`))
+    },
+  )
 
   it("exits 1 naming the car when its data can't be read", async () => {
     const { code, err } = await run("--car", join(dir, "nowhere"), "--track", layout)

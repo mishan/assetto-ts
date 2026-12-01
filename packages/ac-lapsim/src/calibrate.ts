@@ -45,7 +45,7 @@ const SPAN = 2
 const FLAT = 0.99
 /** Runs whose fits agree, at the least, before a scale counts as found. */
 const RUNS = 3
-/** Runs agree when half of them sit within this share of their median. */
+/** A run agrees when both its scales sit within this share of their medians. */
 const AGREE = 0.1
 /** A run's middle 80% of speeds must span this much, m/s, to tell drive from drag. */
 const SPREAD = 10
@@ -95,7 +95,13 @@ export function calibrate(
       // Flat out in one gear throughout, seen closely, off the limiter, every number a number.
       if (!window.every((w) => (w.gas ?? 0) >= FLAT && w.gear === x.gear)) continue
       if (!window.every((w) => Number.isFinite(w.speed) && Number.isFinite(w.rpm))) continue
-      if (x.gear < 1 || b.t - a.t > 0.5 || x.speed < 10 || Math.abs(x.lateral ?? 0) > ON_LINE)
+      if (
+        x.gear < 1 ||
+        !(b.t > a.t) ||
+        b.t - a.t > 0.5 ||
+        x.speed < 10 ||
+        Math.abs(x.lateral ?? 0) > ON_LINE
+      )
         continue
       if (window.some((w) => w.rpm >= car.engine.limiter * 0.98)) continue
       const accel = (b.speed - a.speed) / (b.t - a.t)
@@ -134,13 +140,17 @@ export function calibrate(
   const unidentified: string[] = []
   let power = 1
   let drag = 1
-  const agree = (values: number[]) => {
-    const mid = median(values)
-    return median(values.map((v) => Math.abs(v - mid))) <= AGREE * mid
-  }
-  if (fits.length >= RUNS && agree(fits.map((r) => r.power)) && agree(fits.map((r) => r.drag))) {
-    power = median(fits.map((r) => r.power))
-    drag = median(fits.map((r) => r.drag))
+  // Agreeing means the same runs sit near the median on both scales: at least
+  // three, and at least half of those fitted.
+  const mid = { power: median(fits.map((r) => r.power)), drag: median(fits.map((r) => r.drag)) }
+  const near = fits.filter(
+    (r) =>
+      Math.abs(r.power - mid.power) <= AGREE * mid.power &&
+      Math.abs(r.drag - mid.drag) <= AGREE * mid.drag,
+  )
+  if (near.length >= RUNS && near.length * 2 >= fits.length) {
+    power = mid.power
+    drag = mid.drag
   } else unidentified.push("power", "drag")
 
   const alone = read.flatMap((r) => r.alone)

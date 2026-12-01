@@ -37,8 +37,9 @@ import { loadCar, optimize, simulate, trackFromLine } from "ac-lapsim"
 
 const car = await loadCar(carDir)
 const track = trackFromLine(fastLaneAi)
-const found = optimize(car, track, { power: 0.85, drag: 0.82 })
-simulate(car, found.setup, track).time
+const calibration = { power: 0.9, drag: 0.88 }
+const found = optimize(car, track, calibration)
+found.lap.time // the same as simulate(car, found.setup, track, calibration).time
 ```
 
 - `loadCar` reads `data.acd`, or `data/` when the car has no archive, and
