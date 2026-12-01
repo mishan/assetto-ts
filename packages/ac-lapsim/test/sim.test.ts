@@ -93,6 +93,18 @@ describe("a lap, against what can be worked out by hand", () => {
       Math.max(...simulate(c, { ...ownSetup(c), wingAngles: { WING_1: angle } }, t).speed)
     expect(topAt(10)).toBeCloseTo(Math.sqrt(2667 / (0.5 * 1.2 * (0.6 + 1))), 0)
     expect(topAt(0)).toBeCloseTo(Math.sqrt(2667 / (0.5 * 1.2 * 0.6)), 0)
+    // Its lift too: 2 at 10 degrees presses 0.5 x 1.2 x 2 x 30^2 N more onto the axles at 30 m/s.
+    const lifting = { ...wing, clGain: 1, cl: { x: [0, 10], y: [0, 2] } }
+    const l = car({ gears: oneGear, wings: [car().wings[0]!, lifting] })
+    const load = (angle: number) => {
+      const [front, rear] = forces(l, { ...ownSetup(l), wingAngles: { WING_1: angle } }).loads(
+        30,
+        G,
+        0,
+      )
+      return 2 * (front + rear)
+    }
+    expect(load(10) - load(0)).toBeCloseTo(0.5 * 1.2 * 2 * 30 ** 2, 6)
   })
 
   it("loses grip as a tire's load rises, at the static load on each tire", () => {

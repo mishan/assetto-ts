@@ -128,6 +128,15 @@ describe("searching a car's gearing", () => {
     expect(found.assumptions).toContain(
       "the choices nearest the car's own gearing don't fall gear to gear; started from ones that do",
     )
+    // Against the car's own third as it is, though it doesn't fall below second.
+    expect(found.worth.GEAR_3).toBeCloseTo(
+      simulate(
+        c,
+        { ...found.setup, gears: found.setup.gears.map((g, i) => (i === 2 ? 2.3 : g)) },
+        hairpinThen,
+      ).time - found.lap.time,
+      9,
+    )
   })
 
   it("starts from a gearbox that falls even when it means a gear above the car's own", () => {
@@ -353,6 +362,18 @@ describe("searching a car's wings", () => {
     ]
     const found = optimize(c, bend)
     expect(Object.keys(found.values).filter((k) => k.startsWith("WING_"))).toHaveLength(6)
+  })
+
+  it("offers and sets an angle as finely as the setup gives it", () => {
+    const c = winged()
+    c.wings[1] = {
+      ...c.wings[1]!,
+      angle: 0.1234567,
+      setting: { setting: "WING_1", min: 0.1234567, max: 0.1234567, step: 1 },
+    }
+    const found = optimize(c, oval)
+    expect(found.values.WING_1).toBe(0.1234567)
+    expect(found.assumptions.join("\n")).not.toMatch(/isn't one the setup offers/)
   })
 
   it("says the car's own angle when the setup doesn't offer it", () => {

@@ -11,8 +11,10 @@ ac-lapsim --car content/cars/pm3dm_volvo_s40_btcc --track content/tracks/rt_dayt
 
 prints the choice for each setting it searched, by its `setup.ini` section: for
 a ratio, the index into its ratio file; for the brake balance and fuel, the
-value. With them come the lap times, the race's fuel, the seconds each choice
-gains over the car's own (`worth`), and what it assumed:
+value. With them come the lap times, the race's fuel, what it assumed, and for
+each searched setting but fuel the seconds its choice gains over the car's own
+value (`worth`): that one setting put back, every other as found, not the
+car's whole own setup:
 
 ```json
 {

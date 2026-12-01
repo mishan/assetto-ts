@@ -66,7 +66,7 @@ export function optimize(car: Car, track: LapTrack, o: SearchOptions = {}): Foun
   // one's search starts afresh and may settle somewhere slower.
   const adjustable = car.wings.flatMap((w) => (w.setting ? [{ wing: w, range: w.setting }] : []))
   for (const { wing, range } of adjustable)
-    if (!stepsOf(range).includes(wing.angle))
+    if (!offers(range, wing.angle))
       assumptions.push(
         `the car's own ${range.setting} angle, ${wing.angle}, isn't one the setup offers; compared with as it is`,
       )
@@ -78,16 +78,24 @@ export function optimize(car: Car, track: LapTrack, o: SearchOptions = {}): Foun
       }
     : {}
   let best:
-    | { score: number; setup: Setup; values: Record<string, number>; gearSet?: number }
+    | {
+        score: number
+        run: ReturnType<typeof laps>
+        setup: Setup
+        values: Record<string, number>
+        gearSet?: number
+      }
     | undefined
   for (let round = 0; round < OUTER_ROUNDS; round++) {
     const geared = gearing(extras)
     const rest = others(geared.setup, extras)
     const setup = { ...geared.setup, ...rest.extras }
-    const score = laps(setup).score
+    const run = laps(setup)
+    const score = run.score
     if (!best || score < best.score)
       best = {
         score,
+        run,
         setup,
         values: { ...geared.values, ...rest.values },
         ...(geared.gearSet === undefined ? {} : { gearSet: geared.gearSet }),
@@ -99,8 +107,9 @@ export function optimize(car: Car, track: LapTrack, o: SearchOptions = {}): Foun
 
   // What each choice gains over the car's own, the rest as found.
   const worth: Record<string, number> = {}
+  // As the car's own is, whether or not its gears fall: it's what the car runs.
   const against = (key: string, own: Setup) => {
-    if (falls(own.gears)) worth[key] = laps(own).score - found
+    worth[key] = laps(own).score - found
   }
   if (car.gears.kind === "each")
     for (const [i, g] of car.gears.gears.entries())
@@ -117,7 +126,7 @@ export function optimize(car: Car, track: LapTrack, o: SearchOptions = {}): Foun
       wingAngles: { ...setup.wingAngles, [range.setting]: wing.angle },
     })
 
-  const { alone, towed } = laps(setup)
+  const { alone, towed } = best!.run
   return {
     setup,
     values,
@@ -368,7 +377,7 @@ export function optimize(car: Car, track: LapTrack, o: SearchOptions = {}): Foun
       extras.wingAngles = angles
       Object.assign(values, angles)
       assumptions.push(
-        "wings for the grip and drag they give, not the balance between front and rear, which the sim can't judge yet",
+        "wings for the grip, drag and load on each axle they give, not how they balance the car's handling, which the sim can't judge yet",
       )
     }
     const bias = car.ranges.frontBias
@@ -387,12 +396,21 @@ export function optimize(car: Car, track: LapTrack, o: SearchOptions = {}): Foun
   }
 }
 
-/** A range's settings from MIN to MAX in steps of STEP, rounded clear of drift. */
+/**
+ * A range's settings from MIN to MAX in steps of STEP: by index, as adding a
+ * step at a time drifts, and to twelve figures, which keeps any the files
+ * give and drops the drift.
+ */
 function stepsOf(range: Range): number[] {
-  const out: number[] = []
-  for (let at = range.min; at <= range.max + 1e-9; at += range.step)
-    out.push(Math.round(at * 1e6) / 1e6)
-  return out
+  const count = Math.floor((range.max - range.min) / range.step + 1e-9)
+  return Array.from({ length: count + 1 }, (_, k) =>
+    Math.min(range.max, Number((range.min + k * range.step).toPrecision(12))),
+  )
+}
+
+/** The same setting, to the twelve figures stepsOf keeps. */
+function offers(range: Range, value: number): boolean {
+  return stepsOf(range).some((a) => Math.abs(a - value) <= 1e-9 * Math.max(1, Math.abs(a)))
 }
 
 function same(a: Extras, b: Extras): boolean {
