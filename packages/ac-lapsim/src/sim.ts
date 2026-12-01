@@ -147,10 +147,11 @@ export function forces(car: Car, setup: Setup, o: SimOptions = {}) {
     if (!(fz > 0)) return 0
     return grip * (table ? lut(table, fz) : ref * (fz / t.fz0) ** (exp - 1))
   }
-  const lateralCapacity = (front: number, rear: number, v: number) =>
+  /** The tires' cornering grip, at the calibrated grip of a corner taken at `cornerSpeed`. */
+  const lateralCapacity = (front: number, rear: number, cornerSpeed: number) =>
     2 *
     (mu(car.tires.front, front, true) * front + mu(car.tires.rear, rear, true) * rear) *
-    (o.cornerGrip ? lut(o.cornerGrip, v) : 1)
+    (o.cornerGrip ? lut(o.cornerGrip, cornerSpeed) : 1)
 
   /** Acceleration toward the line's left the tires must supply at v, and the surface's normal acceleration. */
   const need = (p: Shape, v: number) => {
@@ -241,6 +242,12 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
   // on banking, the speed the banking alone turns the car at, which needs no
   // grip; elsewhere, a crawl. On banking steeper than the tires grip, a car
   // too slow slides down, so a speed below that one may not hold.
+  const scan: number[] = []
+  if (o.cornerGrip) {
+    for (let v = TOP_SPEED_CAP * SCAN; v > 1; v *= SCAN) scan.push(v)
+    scan.push(...o.cornerGrip.x.filter((x) => x > 0 && x < TOP_SPEED_CAP))
+    scan.sort((a, b) => b - a)
+  }
   const corner = points.map((_, i) => {
     if (lateralUse(i, TOP_SPEED_CAP) <= 1) return TOP_SPEED_CAP
     const p = geometry[i]!
@@ -252,8 +259,9 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
     let hi = TOP_SPEED_CAP
     // Grip calibrated to rise with corner speed can hold a band of speeds
     // above one that doesn't: the corner's limit is the top of the highest.
+    // A band's edges lie on the curve's points or between steps of the scan.
     if (o.cornerGrip)
-      for (let v = TOP_SPEED_CAP * SCAN; v > lo; v *= SCAN) {
+      for (const v of scan.filter((v) => v > lo)) {
         if (lateralUse(i, v) <= 1) {
           lo = v
           break
@@ -317,7 +325,10 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
     gearAt[i] = gear
     const { lateral, normal } = need(i, v)
     const [f, r] = loads(v, normal, a)
-    const use = Math.min(1, Math.abs(m * lateral) / Math.max(1e-9, lateralCapacity(f, r, v)))
+    const use = Math.min(
+      1,
+      Math.abs(m * lateral) / Math.max(1e-9, lateralCapacity(f, r, corner[i]!)),
+    )
     const traction =
       (car.drive !== "RWD" ? 2 * mu(car.tires.front, f, false) * f : 0) +
       (car.drive !== "FWD" ? 2 * mu(car.tires.rear, r, false) * r : 0)
@@ -361,7 +372,10 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
     /** The deceleration the brakes and tires give with load moved forward by `d`. */
     const braking = (d: number) => {
       const [f, r] = loads(vi, normal, -d)
-      const use = Math.min(1, Math.abs(m * lateral) / Math.max(1e-9, lateralCapacity(f, r, vi)))
+      const use = Math.min(
+        1,
+        Math.abs(m * lateral) / Math.max(1e-9, lateralCapacity(f, r, corner[i]!)),
+      )
       const frontGrip = ellipse(2 * mu(car.tires.front, f, false) * f, use)
       const rearGrip = ellipse(2 * mu(car.tires.rear, r, false) * r, use)
       // Without ABS the pedal goes only as far as the first axle to lock allows:
