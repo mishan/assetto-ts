@@ -6,10 +6,12 @@
  * Layout, measured on Autopolis International (version 7, 2883 points): a
  * 16-byte header (u32 version, u32 count, 8 bytes unused), `count` points of
  * 20 bytes (x, y, z, distance along the line, u32 index), a u32 repeat of the
- * count, then 72 bytes per point. Of those 18 floats this reads three: the AI's
- * target speed (index 0) and the distance from the line to the left and right
- * edges (indices 5 and 6). One open-source parser reads 32-byte points; that
- * puts every point after the first in the wrong place.
+ * count, then 72 bytes per point. Of those 18 floats this reads six: the AI's
+ * target speed (index 0), the distance from the line to the left and right
+ * edges (indices 5 and 6), and the track surface's unit normal (9 to 11),
+ * which leans 31 degrees on Daytona's banking and is unit length to 1e-7 on
+ * Brands Hatch. One open-source parser reads 32-byte points; that puts every
+ * point after the first in the wrong place.
  */
 
 export type Vec3 = [number, number, number]
@@ -25,6 +27,8 @@ export interface LinePoint {
   /** Meters from the line to the track edge on each side. */
   left: number
   right: number
+  /** The track surface's unit normal; straight up when the file has no per-point extras or a point's normal has no direction. */
+  normal: Vec3
 }
 
 export interface Corner {
@@ -70,6 +74,7 @@ export function parseFastLane(buf: Buffer): LinePoint[] {
       speed: 0,
       left: 0,
       right: 0,
+      normal: [0, 1, 0],
     })
   }
   // The per-point extras are there in every file measured, but a line reads without them.
@@ -79,6 +84,10 @@ export function parseFastLane(buf: Buffer): LinePoint[] {
       p.speed = buf.readFloatLE(o)
       p.left = buf.readFloatLE(o + 20)
       p.right = buf.readFloatLE(o + 24)
+      p.normal = unit(
+        [buf.readFloatLE(o + 36), buf.readFloatLE(o + 40), buf.readFloatLE(o + 44)],
+        p.normal,
+      )
       o += 72
     }
   }
@@ -272,6 +281,14 @@ export class Track {
       speed: mix(a.speed, b.speed),
       left: mix(a.left, b.left),
       right: mix(a.right, b.right),
+      normal: unit(
+        [
+          mix(a.normal[0], b.normal[0]),
+          mix(a.normal[1], b.normal[1]),
+          mix(a.normal[2], b.normal[2]),
+        ],
+        a.normal,
+      ),
     }
     const [lx, lz] = this.#left(lo)
     return {
@@ -315,4 +332,10 @@ export class Track {
   #within(s: number, from: number, to: number): boolean {
     return this.gap(from, s) >= 0 && this.gap(s, to) >= 0
   }
+}
+
+/** `v` scaled to unit length, or `otherwise` when it has no length or direction to scale. */
+function unit([x, y, z]: Vec3, otherwise: Vec3): Vec3 {
+  const len = Math.hypot(x, y, z)
+  return len > 0 && Number.isFinite(len) ? [x / len, y / len, z / len] : otherwise
 }

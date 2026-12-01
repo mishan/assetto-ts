@@ -1,0 +1,42 @@
+{
+  "name": "ac-lapsim",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Simulate a lap of an Assetto Corsa car on a track from the car's own physics data and the track's AI line, and search the setup choices that decide it.",
+  "license": "MIT",
+  "author": "Misha Nasledov <misha@nasledov.com>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mishan/assetto-ts.git",
+    "directory": "packages/ac-lapsim"
+  },
+  "homepage": "https://github.com/mishan/assetto-ts/tree/main/packages/ac-lapsim#readme",
+  "bugs": "https://github.com/mishan/assetto-ts/issues",
+  "keywords": [
+    "assetto-corsa",
+    "lap-simulation",
+    "setup",
+    "sim-racing"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "ac-cardata": "^0.1.2"
+  }
+}
