@@ -246,6 +246,16 @@ describe("searching a car's brake balance", () => {
     const found = optimize(c, hairpinThen)
     expect([found.values.FRONT_BIAS, found.setup.frontShare]).toEqual([percent, percent / 100])
   })
+
+  it("keeps, where none brakes harder, the step nearest the car's own share, unrounded", () => {
+    // 67.4% between steps of 2: 68 is nearer, though 67.4 rounds to 67, as near 66 as 68.
+    const c = box({
+      abs: true,
+      brakes: { maxTorque: 1e5, frontShare: 0.674 },
+      ranges: { frontBias: { setting: "FRONT_BIAS", min: 50, max: 90, step: 2 } },
+    })
+    expect(optimize(c, hairpinThen).values.FRONT_BIAS).toBe(68)
+  })
 })
 
 describe("choosing among laps as fast as each other", () => {

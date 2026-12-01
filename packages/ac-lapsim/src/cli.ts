@@ -17,8 +17,8 @@ const USAGE = `usage: ac-lapsim --car <car folder> --track <track layout folder>
   [--calibration <file.json>] [--tow-gap <m>] [--tow-weight <0-1>] [--fuel <l>] [--ballast <kg>]
   [--race-laps <n> | --race-minutes <min>] [--fuel-rate <percent>]`
 
-/** Fuel carried over what the sim burns: it reads 1 to 13% under real laps' throttle. */
-const FUEL_MARGIN = 1.15
+/** Fuel carried over what the sim burns: against six rounds of real laps it read 2.5% under to 7% over. */
+const FUEL_MARGIN = 1.1
 
 export interface Io {
   out: (text: string) => void
@@ -79,6 +79,10 @@ export async function main(argv: string[], io: Io): Promise<number> {
     io.err(`--race-laps needs a whole number of laps, not "${values["race-laps"]}"\n${USAGE}`)
     return 2
   }
+  if (numbers["race-minutes"] === 0) {
+    io.err(`--race-minutes needs a race longer than none\n${USAGE}`)
+    return 2
+  }
   if (numbers["race-laps"] !== undefined && numbers["race-minutes"] !== undefined) {
     io.err(`a race is laps or minutes, not both\n${USAGE}`)
     return 2
@@ -132,7 +136,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
           lapTime: found.lap.time,
           ...(found.towLap ? { towLapTime: found.towLap.time } : {}),
           baselineLapTime: found.baseline.time,
-          ...(race ? { fuel: race.fuel } : {}),
+          ...(race?.fuel ? { fuel: race.fuel } : {}),
           assumptions,
         },
         null,
@@ -185,8 +189,8 @@ function checked(read: unknown, file: string): Partial<Calibration> {
 /**
  * The fuel a race of so many laps or minutes needs, at the server's fuel rate,
  * with FUEL_MARGIN over the sim's burn and a lap in reserve; the setup's FUEL
- * set to it where the car offers one. A timed race runs the lap the clock ends
- * in, too. Nothing without a race length or the car's consumption.
+ * set to it where the car offers one. A timed race runs through the lap the
+ * clock ends in. Nothing without a race length.
  */
 function fuelFor(car: Car, lap: Lap, towLap: Lap | undefined, numbers: Record<string, number>) {
   const minutes = numbers["race-minutes"]
@@ -194,23 +198,25 @@ function fuelFor(car: Car, lap: Lap, towLap: Lap | undefined, numbers: Record<st
   const fastest = Math.min(lap.time, towLap?.time ?? Number.POSITIVE_INFINITY)
   const laps =
     numbers["race-laps"] ??
-    (minutes === undefined ? undefined : Math.ceil((minutes * 60) / fastest) + 1)
-  if (laps === undefined || lap.fuel === undefined) return undefined
+    (minutes === undefined ? undefined : Math.ceil((minutes * 60) / fastest))
+  if (laps === undefined) return undefined
+  if (lap.fuel === undefined)
+    return { values: {}, assumptions: ["no fuel: the car's files give no consumption"] }
   const perLap = lap.fuel * ((numbers["fuel-rate"] ?? 100) / 100)
   const liters = perLap * FUEL_MARGIN * (laps + 1)
   const assumptions = [
     `fuel for ${laps} laps and one in reserve, ${Math.round((FUEL_MARGIN - 1) * 100)}% over the sim's burn of ${perLap.toFixed(2)} l a lap`,
   ]
   const range = car.ranges.fuel
+  const most = Math.min(range?.max ?? Number.POSITIVE_INFINITY, car.fuel.max)
+  if (liters > most)
+    assumptions.push(`the race needs ${liters.toFixed(1)} l, more than the car takes: a stop`)
   const values: Record<string, number> = {}
   if (range) {
-    const most = Math.min(range.max, car.fuel.max)
     const set = Math.max(
       range.min,
       range.min + Math.ceil((liters - range.min) / range.step - 1e-9) * range.step,
     )
-    if (set > most)
-      assumptions.push(`the race needs ${liters.toFixed(1)} l, more than the car takes: a stop`)
     values[range.setting] = Math.min(set, most)
   }
   return { fuel: { perLap, laps, liters }, values, assumptions }

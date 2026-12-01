@@ -204,6 +204,12 @@ describe("a car's data", () => {
       {},
       ["setup.ini FRONT_BIAS runs from 85 to 70 in steps of 1; left out"],
     ],
+    [
+      "a range missing its step",
+      "[FUEL]\nMIN=5\nMAX=60",
+      {},
+      ["setup.ini FUEL has no STEP; left out"],
+    ],
   ])("reads no ranges from %s", (_, setup, ranges, warnings) => {
     const car = read({ "setup.ini": setup })
     expect([car.ranges, car.warnings]).toEqual([ranges, warnings])
@@ -368,6 +374,11 @@ describe("a car's data", () => {
       "a number missing",
       { "car.ini": "[BASIC]\n[FUEL]\nFUEL=30\nMAX_FUEL=60\n" },
       /car\.ini has no usable BASIC\.TOTALMASS/,
+    ],
+    [
+      "a fuel consumption below none",
+      { "car.ini": CAR["car.ini"]!.replace("CONSUMPTION=0.0031", "CONSUMPTION=-0.003") },
+      /car\.ini has a FUEL\.CONSUMPTION of -0\.003/,
     ],
     [
       "a brake share past 1",

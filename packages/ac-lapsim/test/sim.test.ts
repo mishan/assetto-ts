@@ -432,6 +432,37 @@ describe("a lap, against what can be worked out by hand", () => {
     expect(lapped.fuel).toBeCloseTo((rpm * gas * 0.003 * lapped.time) / 1000, 4)
   })
 
+  it.each<[string, () => Car]>([
+    ["the engine sets the pull", () => car({ wings: [] })],
+    ["the tires set it", () => gripLimited({})],
+    [
+      "the limiter holds the speed",
+      () => car({ wings: [], gears: oneGear, engine: { ...car().engine, limiter: 6000 } }),
+    ],
+  ])(
+    "is flat out wherever it speeds up or holds at the limiter, and off on the brakes, where %s",
+    (_, make) => {
+      const c = { ...make(), fuel: { liters: 0, max: 60, consumption: 0.003 } }
+      const { speed, gas, rpm, fuel, time } = lap(c, hairpinThen(600))
+      let speeding = 0
+      let slowing = 0
+      for (let i = 0; i + 1 < speed.length; i++) {
+        const a = speed[i + 1]! - speed[i]!
+        const held = Math.abs(a) < 1e-9 && rpm[i]! >= c.engine.limiter * 0.995
+        if (a > 1e-6 || held) {
+          speeding++
+          expect(gas[i]).toBeGreaterThan(0.99)
+        }
+        if (a < -1e-6) {
+          slowing++
+          expect(gas[i]).toBeCloseTo(0, 6)
+        }
+      }
+      expect(speeding > 20 && slowing > 20).toBe(true)
+      expect(fuel! > 0 && fuel! < (c.engine.limiter * 0.003 * time) / 1000).toBe(true)
+    },
+  )
+
   it("takes a corner at the top of the highest band of speeds its calibrated grip holds", () => {
     // Grip from 0.7 at 14 m/s to all of it at 16: on a 23 m radius, 1.2 g holds
     // up to 16.4 m/s, but not 14 to 15. The corner's limit is the higher.

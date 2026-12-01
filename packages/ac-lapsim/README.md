@@ -17,15 +17,15 @@ value. With them come the lap times, the race's fuel, and what it assumed:
 {
   "car": "pm3dm_volvo_s40_btcc",
   "track": "tri-oval",
-  "values": { "GEAR_6": 13, "FINAL_GEAR_RATIO": 11, "FRONT_BIAS": 78, "FUEL": 39 },
+  "values": { "GEAR_6": 13, "FINAL_GEAR_RATIO": 11, "FRONT_BIAS": 78, "FUEL": 37 },
   "ratios": { "gears": [2.933, 2.286, 1.867, 1.588, 1.4, 1.118], "final": 3.308, "frontShare": 0.78 },
   "lapTime": 53.16,
   "towLapTime": 51.6,
   "baselineLapTime": 59.17,
-  "fuel": { "perLap": 1.35, "laps": 24, "liters": 38.68 },
+  "fuel": { "perLap": 1.35, "laps": 24, "liters": 37.0 },
   "assumptions": [
     "grip as the car's files state it",
-    "fuel for 24 laps and one in reserve, 15% over the sim's burn of 1.35 l a lap",
+    "fuel for 24 laps and one in reserve, 10% over the sim's burn of 1.35 l a lap",
     "brake balance for the hardest braking in a straight line; turning in may want it further back"
   ]
 }

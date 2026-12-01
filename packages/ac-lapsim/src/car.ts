@@ -252,6 +252,11 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
   /** A setting setup.ini offers from MIN to MAX; none when it doesn't, or names a range that runs nowhere. */
   const range = (section: string): Range | undefined => {
     if (!ini("setup.ini").parsed.has(section)) return undefined
+    const missing = ["MIN", "MAX", "STEP"].filter((k) => str("setup.ini", section, k) === undefined)
+    if (missing.length) {
+      warn(`setup.ini ${section} has no ${missing.join(" or ")}; left out`)
+      return undefined
+    }
     const [min, max, step] = ["MIN", "MAX", "STEP"].map((k) => num("setup.ini", section, k)) as [
       number,
       number,
@@ -423,6 +428,9 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
       tires.rear.radius -
       num("suspensions.ini", "REAR", "BASEY")) /
     2
+  const consumption = str("car.ini", "FUEL", "CONSUMPTION") && num("car.ini", "FUEL", "CONSUMPTION")
+  if (typeof consumption === "number" && !(consumption >= 0))
+    fail(`car.ini has a FUEL.CONSUMPTION of ${consumption}`)
   const brakes = {
     maxTorque: num("brakes.ini", "DATA", "MAX_TORQUE"),
     frontShare: num("brakes.ini", "DATA", "FRONT_SHARE"),
@@ -442,9 +450,7 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
     fuel: {
       liters: num("car.ini", "FUEL", "FUEL"),
       max: num("car.ini", "FUEL", "MAX_FUEL"),
-      ...(str("car.ini", "FUEL", "CONSUMPTION") === undefined
-        ? {}
-        : { consumption: num("car.ini", "FUEL", "CONSUMPTION") }),
+      ...(typeof consumption === "number" ? { consumption } : {}),
     },
     ranges: {
       ...(range("FRONT_BIAS") ? { frontBias: range("FRONT_BIAS")! } : {}),

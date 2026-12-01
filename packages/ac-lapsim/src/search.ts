@@ -169,7 +169,7 @@ export function optimize(car: Car, track: LapTrack, o: SearchOptions = {}): Foun
     let setup = gearing
     const range = car.ranges.frontBias
     if (range) {
-      const own = Math.round(car.brakes.frontShare * 100)
+      const own = car.brakes.frontShare * 100
       const candidates: Candidate<number>[] = []
       for (let at = range.min; at <= range.max + 1e-9; at += range.step) {
         const percent = Math.round(at * 1e6) / 1e6

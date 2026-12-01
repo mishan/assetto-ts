@@ -65,6 +65,8 @@ export interface Lap {
   rpm: number[]
   /** Share of the lap's distance spent on the limiter. */
   limiter: number
+  /** Per track point: the throttle, 0 to 1. */
+  gas: number[]
   /** Liters the lap burns, where the car gives its consumption. */
   fuel?: number
 }
@@ -416,6 +418,7 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
   let time = 0
   let limited = 0
   let fuel = 0
+  const gas: number[] = []
   const rpm = speed.map((s, i) => rpmAt(s, gearAt[i]!))
   for (let i = 0; i < n; i++) {
     const v = speed[i]!
@@ -423,20 +426,33 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
     const dt = ds / Math.max((v + next) / 2, 0.1)
     time += dt
     if (rpm[i]! >= car.engine.limiter * 0.995) limited++
-    // The throttle that gives this step's speed change against what holds the
-    // car back, as a share of what the engine gives in its gear.
+    // The throttle: flat out on the limiter and where the driven tires, not
+    // the engine, set the pull; elsewhere what gives this step's speed change
+    // against what holds the car back, as a share of the engine's pull.
     const gear = gearAt[i]!
+    const a = (next * next - v * v) / (2 * ds)
     const { lateral, normal } = need(i, v)
-    const [f, r] = loads(v, normal, 0)
+    const [f, r] = loads(v, normal, a)
     const use = Math.min(1, Math.abs(m * lateral) / Math.max(1e-9, lateralCapacity(f, r, v)))
+    const traction = ellipse(
+      (car.drive !== "RWD" ? 2 * mu(car.tires.front, f, false) * f : 0) +
+        (car.drive !== "FWD" ? 2 * mu(car.tires.rear, r, false) * r : 0),
+      use,
+    )
+    const pulling = a > -1e-9
+    const onLimiter = pulling && rpm[i]! >= car.engine.limiter * 0.995
+    const spinning = a > 1e-9 && force(v, gear) > traction
     const wanted =
-      model.inertial(model.gearing(gear)) * ((next * next - v * v) / (2 * ds)) +
+      model.inertial(model.gearing(gear)) * a +
       drag(v) +
       rolling(v) +
       cornering(m * Math.abs(lateral), use, car) +
       m * G * Math.sin(geometry[i]!.slope)
-    const gas = Math.min(1, Math.max(0, wanted / Math.max(1e-9, force(v, gear))))
-    fuel += (Math.min(rpm[i]!, car.engine.limiter) * gas * (car.fuel.consumption ?? 0) * dt) / 1000
+    const throttle =
+      onLimiter || spinning ? 1 : Math.min(1, Math.max(0, wanted / Math.max(1e-9, force(v, gear))))
+    gas.push(throttle)
+    fuel +=
+      (Math.min(rpm[i]!, car.engine.limiter) * throttle * (car.fuel.consumption ?? 0) * dt) / 1000
   }
   return {
     time,
@@ -444,6 +460,7 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
     gear: gearAt.map((g) => g + 1),
     rpm,
     limiter: limited / n,
+    gas,
     ...(car.fuel.consumption === undefined ? {} : { fuel }),
   }
 }
