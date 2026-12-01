@@ -221,12 +221,27 @@ export function forces(car: Car, setup: Setup, o: SimOptions = {}) {
   }
 }
 
+/** Each track's shapes, as forces take them. */
+const shapes = new WeakMap<LapTrack, Shape[]>()
+/**
+ * Each point's corner limit by car and track, for the inputs it depends on:
+ * mass, aero and grip. A search runs thousands of laps that differ only in
+ * gearing or brake balance, and bisecting every point's limit again was most
+ * of each lap's cost. A Car or LapTrack is never changed once made, so the
+ * objects themselves key it.
+ */
+const limits = new WeakMap<Car, WeakMap<LapTrack, Map<string, number[]>>>()
+
 export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions = {}): Lap {
   const model = forces(car, setup, o)
   const { m, overall, rpmAt, force, drag, rolling, loads, mu, lateralCapacity } = model
   const { points, step: ds } = track
   const n = points.length
-  const geometry = points.map(shape)
+  let geometry = shapes.get(track)
+  if (!geometry) {
+    geometry = points.map(shape)
+    shapes.set(track, geometry)
+  }
   const need = (i: number, v: number) => model.need(geometry[i]!, v)
   /** Share of the tires' lateral grip in use at v, at zero longitudinal acceleration. */
   const lateralUse = (i: number, v: number) => {
@@ -249,33 +264,41 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
     scan.push(...o.cornerGrip.x.filter((x) => x > 0 && x < TOP_SPEED_CAP))
     scan.sort((a, b) => b - a)
   }
-  const corner = points.map((_, i) => {
-    if (lateralUse(i, TOP_SPEED_CAP) <= 1) return TOP_SPEED_CAP
-    const p = geometry[i]!
-    const still = (G * p.sin * Math.cos(p.slope)) / (p.k * p.cos - p.vertical * p.sin)
-    const neutral = p.k * p.sin > 0 && still > 0 && Number.isFinite(still) ? Math.sqrt(still) : 0
-    let lo = Math.min(neutral, TOP_SPEED_CAP)
-    if (lateralUse(i, lo) > 1)
-      throw new Error(`no speed holds the car ${points[i]!.s.toFixed(0)} m round the lap`)
-    let hi = TOP_SPEED_CAP
-    // Grip calibrated to rise with corner speed can hold a band of speeds
-    // above one that doesn't: the corner's limit is the top of the highest.
-    // A band's edges lie on the curve's points or between steps of the scan.
-    if (o.cornerGrip)
-      for (const v of scan.filter((v) => v > lo)) {
-        if (lateralUse(i, v) <= 1) {
-          lo = v
-          break
+  const byTrack = limits.get(car) ?? new WeakMap<LapTrack, Map<string, number[]>>()
+  limits.set(car, byTrack)
+  const byInputs = byTrack.get(track) ?? new Map<string, number[]>()
+  byTrack.set(track, byInputs)
+  const inputs = JSON.stringify([o.fuel, o.ballast, o.grip, o.cornerGrip, setup.wingAngles])
+  const corner =
+    byInputs.get(inputs) ??
+    points.map((_, i) => {
+      if (lateralUse(i, TOP_SPEED_CAP) <= 1) return TOP_SPEED_CAP
+      const p = geometry[i]!
+      const still = (G * p.sin * Math.cos(p.slope)) / (p.k * p.cos - p.vertical * p.sin)
+      const neutral = p.k * p.sin > 0 && still > 0 && Number.isFinite(still) ? Math.sqrt(still) : 0
+      let lo = Math.min(neutral, TOP_SPEED_CAP)
+      if (lateralUse(i, lo) > 1)
+        throw new Error(`no speed holds the car ${points[i]!.s.toFixed(0)} m round the lap`)
+      let hi = TOP_SPEED_CAP
+      // Grip calibrated to rise with corner speed can hold a band of speeds
+      // above one that doesn't: the corner's limit is the top of the highest.
+      // A band's edges lie on the curve's points or between steps of the scan.
+      if (o.cornerGrip)
+        for (const v of scan.filter((v) => v > lo)) {
+          if (lateralUse(i, v) <= 1) {
+            lo = v
+            break
+          }
+          hi = v
         }
-        hi = v
+      for (let k = 0; k < 50; k++) {
+        const mid = (lo + hi) / 2
+        if (lateralUse(i, mid) <= 1) lo = mid
+        else hi = mid
       }
-    for (let k = 0; k < 50; k++) {
-      const mid = (lo + hi) / 2
-      if (lateralUse(i, mid) <= 1) lo = mid
-      else hi = mid
-    }
-    return lo
-  })
+      return lo
+    })
+  byInputs.set(inputs, corner)
 
   /** The same, but none from a gear already on its limiter, so the choice moves up. */
   const drive = (v: number, gear: number) =>

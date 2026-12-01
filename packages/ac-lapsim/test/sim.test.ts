@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import type { Car, Tire } from "../src/car.js"
-import { forces, ownSetup, type SimOptions, simulate } from "../src/sim.js"
+import { forces, ownSetup, type Setup, type SimOptions, simulate } from "../src/sim.js"
 import type { LapTrack, TrackPoint } from "../src/track.js"
 import { car, flat, oneGear, track } from "./support/car.js"
 
@@ -838,6 +838,30 @@ describe("every lap, over random cars and tracks", () => {
     const { time, speed } = lap(c, t)
     expect(Number.isFinite(time) && time > 0).toBe(true)
     expect(speed.every((v) => Number.isFinite(v) && v > 0)).toBe(true)
+  })
+
+  it.each(seeds)("seed %d: a lap comes out the same whatever laps ran before it", (seed) => {
+    const { c: base, t } = randomCase(seed)
+    const rear = { ...base.wings[1]!, setting: { setting: "WING_1", min: 0, max: 10, step: 1 } }
+    const c = { ...base, wings: [base.wings[0]!, rear] }
+    const runs: [Setup, SimOptions][] = [
+      [ownSetup(c), {}],
+      [ownSetup(c), { fuel: 40 }],
+      [ownSetup(c), { ballast: 80 }],
+      [ownSetup(c), { grip: 0.8 }],
+      [ownSetup(c), { cornerGrip: { x: [10, 40], y: [0.8, 1] } }],
+      [{ ...ownSetup(c), wingAngles: { WING_1: 0 } }, {}],
+      [{ ...ownSetup(c), wingAngles: { WING_1: 10 } }, {}],
+      [
+        { ...ownSetup(c), frontShare: 0.3 },
+        { tow: 0.4, power: 1.1 },
+      ],
+    ]
+    for (const [setup, o] of runs) simulate(c, setup, t, o)
+    for (const [setup, o] of runs)
+      expect(simulate(c, setup, t, o)).toEqual(
+        simulate(structuredClone(c), setup, structuredClone(t), o),
+      )
   })
 
   it.each(seeds)("seed %d: a mirrored track takes the same time", (seed) => {
