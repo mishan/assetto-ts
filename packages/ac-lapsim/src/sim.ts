@@ -447,7 +447,10 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
     const a = (next * next - v * v) / (2 * ds)
     const { lateral, normal } = need(i, v)
     const [f, r] = loads(v, normal, a)
-    const use = Math.min(1, Math.abs(m * lateral) / Math.max(1e-9, lateralCapacity(f, r, v)))
+    const use = Math.min(
+      1,
+      Math.abs(m * lateral) / Math.max(1e-9, lateralCapacity(f, r, corner[i]!)),
+    )
     const traction = ellipse(
       (car.drive !== "RWD" ? 2 * mu(car.tires.front, f, false) * f : 0) +
         (car.drive !== "FWD" ? 2 * mu(car.tires.rear, r, false) * r : 0),
