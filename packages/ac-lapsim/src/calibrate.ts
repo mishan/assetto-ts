@@ -7,14 +7,19 @@
  * gears held at a steady speed. Drive and drag enter as `power x drive - drag
  * x aero drag`, linear in the two scales, so they're fitted by least squares
  * on samples where the car was alone; behind another car, the drag that's
- * missing is the tow. Grip isn't fitted here: it shows only where a corner,
- * not the engine, sets the speed.
+ * missing is the tow.
+ *
+ * Cornering grip shows where a corner, not the engine, sets the speed: at
+ * each apex, the share of the tires' grip the turn there takes. The best
+ * attempts at a corner, not the typical one, find its limit, and corners
+ * of like speed share a scale, as the grip real laps reach falls away from
+ * the files' in slow corners more than fast ones.
  */
 
 import type { Car, Lut } from "./car.js"
 import type { LapSample } from "./laps.js"
 import { forces, type SimOptions, shape } from "./sim.js"
-import { median } from "./stats.js"
+import { median, quantile } from "./stats.js"
 import type { LapTrack } from "./track.js"
 
 export interface Run {
@@ -29,11 +34,13 @@ export interface Calibration {
   drag: number
   /** Share of the aero drag the car ahead takes away, by the gap to it in meters. */
   tow: Lut | undefined
-  /** Runs that agreed on power and drag, and the samples alone and in a tow they drew on. */
-  used: { runs: number; alone: number; towed: number }
+  /** Cornering grip's multiplier by corner speed, m/s. */
+  cornerGrip: Lut | undefined
+  /** Runs that agreed on power and drag, the samples alone and in a tow they drew on, and the corners whose apexes set the grip. */
+  used: { runs: number; alone: number; towed: number; corners: number }
   /** How far the fitted acceleration misses, root mean square, m/s^2; NaN with no samples. */
   residual: number
-  /** What the samples couldn't tell: "power", "drag", "tow". */
+  /** What the samples couldn't tell: "power", "drag", "tow", "corner grip". */
   unidentified: string[]
 }
 
@@ -65,6 +72,36 @@ const TRACTION = 0.5
 const ON_LINE = 4
 /** Gap bins for the tow, meters. */
 const TOW_BINS = [0, 10, 20, 35, 55, 80, 110, ALONE_M]
+/** Seconds either side an apex is the slowest point of. */
+const APEX_S = 1.5
+/** Turning at least this hard, m/s^2, the slowest point is a corner's apex, not a lift on a straight. */
+const TURNING = 3
+/** At least this much faster either side of its slowest point, a dip in speed is a corner. */
+const DIP = 0.05
+/** Within this share of a corner's slowest speed, the car is still at its apex. */
+const NEAR_SLOWEST = 0.02
+/** Apexes this close along the lap, meters, are one corner's. */
+const SAME_CORNER = 40
+/** Apexes a corner needs before its grip counts. */
+const APEXES = 5
+/**
+ * The share of a corner's apexes taken at or under the grip it's given: the
+ * best attempts find the limit, where the very best may be a line the racing
+ * line doesn't show.
+ */
+const BEST = 0.9
+/**
+ * A corner taken with more than this of the grip the files give is one where
+ * the racing line turns far harder than the cars do: a kink in the line, not
+ * grip.
+ */
+const MOST_GRIP = 1.5
+/** Corners, at the least, before a curve is drawn through them. */
+const CORNERS = 3
+/** Meters a second past the fastest corner measured, the curve is back to the files' grip. */
+const BEYOND = 5
+/** Corner speed bins, m/s, each a point of the curve. */
+const SPEED_BINS = [0, 15, 20, 25, 30, 40, 55, Number.POSITIVE_INFINITY]
 
 export function calibrate(
   car: Car,
@@ -73,7 +110,8 @@ export function calibrate(
   o: SimOptions = {},
 ): Calibration {
   // Any gearing does: drive comes from the engine's own rpm.
-  const f = forces(car, { gears: [1], final: 1 }, { ...o, power: 1, drag: 1, tow: 0 })
+  const { cornerGrip: _, ...plain } = o
+  const f = forces(car, { gears: [1], final: 1 }, { ...plain, power: 1, drag: 1, tow: 0 })
   const n = track.points.length
   /** A run's flat-out samples, each as y = power x x1 - drag x x2, with its speed and mass. */
   const rows = (run: Run) => {
@@ -120,6 +158,68 @@ export function calibrate(
       else towed.push({ ...row, gap: gaps[i]! })
     }
     return { alone, towed }
+  }
+
+  /** The share of the tires' cornering grip the turn at `s` takes at this speed; 0 where it isn't a corner. */
+  function use(s: number, speed: number): number {
+    const p = shape(track.points[((Math.round(s / track.step) % n) + n) % n]!)
+    const { lateral, normal } = f.need(p, speed)
+    if (Math.abs(lateral) < TURNING) return 0
+    const [front, rear] = f.loads(speed, normal, 0)
+    const capacity = f.lateralCapacity(front, rear, speed)
+    return capacity > 0 ? (f.m * Math.abs(lateral)) / capacity : 0
+  }
+
+  /** Each slowest point of a turn, and the most of the tires' cornering grip the turn took near it. */
+  function apexes(samples: readonly LapSample[]): { s: number; speed: number; use: number }[] {
+    const out: { s: number; speed: number; use: number }[] = []
+    let from = 0
+    let to = 0
+    for (let i = 0; i < samples.length; i++) {
+      const x = samples[i]!
+      while (samples[from]!.t < x.t - APEX_S) from++
+      while (to + 1 < samples.length && samples[to + 1]!.t <= x.t + APEX_S) to++
+      // Seen the whole window either side, and slower than none of it.
+      if (x.t - samples[from]!.t < APEX_S * 0.9 || samples[to]!.t - x.t < APEX_S * 0.9) continue
+      if (!Number.isFinite(x.speed) || x.speed < 5 || Math.abs(x.lateral ?? 0) > ON_LINE) continue
+      let slowest = true
+      for (let j = from; j <= to && slowest; j++) {
+        const w = samples[j]!
+        if (w.speed < x.speed || (j > from && w.t - samples[j - 1]!.t > 0.5)) slowest = false
+      }
+      if (!slowest) continue
+      // The stretch near the slowest speed. The corner's grip shows where it
+      // was most used there: where the engine can't hold a long corner's
+      // limit, speed sags below it after the entry, and the driver's slowest
+      // point and the racing line's tightest part by a few meters.
+      const near = (j: number, toward: number) =>
+        j >= 0 &&
+        j < samples.length &&
+        samples[j]!.speed <= x.speed * (1 + NEAR_SLOWEST) &&
+        Math.abs(samples[j]!.t - samples[toward]!.t) <= 0.5
+      let first = i
+      let last = i
+      while (near(first - 1, first)) first--
+      while (near(last + 1, last)) last++
+      // A corner the car slows for and speeds up from, not a lift or a kink in the line.
+      const fastest = (lo: number, hi: number) => {
+        let v = 0
+        for (let j = Math.max(0, lo); j <= Math.min(samples.length - 1, hi); j++)
+          v = Math.max(v, samples[j]!.speed)
+        return v
+      }
+      const span = Math.round(APEX_S / 0.05)
+      if (
+        fastest(first - span, first - 1) < x.speed * (1 + DIP) ||
+        fastest(last + 1, last + span) < x.speed * (1 + DIP)
+      )
+        continue
+      let most = 0
+      for (let j = first; j <= last; j++)
+        most = Math.max(most, use(samples[j]!.s, samples[j]!.speed))
+      if (most > 0) out.push({ s: x.s, speed: x.speed, use: most })
+    }
+    return out
   }
 
   // Each run fitted on its own, and only runs whose speeds spread enough to
@@ -179,11 +279,31 @@ export function calibrate(
     tow = { x: [...gapAt, ALONE_M], y: [...share.map((v) => Math.min(1, Math.max(0, v))), 0] }
   else unidentified.push("tow")
 
+  const corners = cornerGrips(
+    runs.flatMap((run) => apexes(run.samples)),
+    track.length,
+  )
+  const bins = SPEED_BINS.slice(1).flatMap((top, k) => {
+    const inBin = corners.filter((c) => c.speed >= SPEED_BINS[k]! && c.speed < top)
+    return inBin.length
+      ? [{ speed: median(inBin.map((c) => c.speed)), grip: median(inBin.map((c) => c.grip)) }]
+      : []
+  })
+  // Faster than any corner the laps slowed for, they show nothing: the files' grip.
+  let cornerGrip: Lut | undefined
+  if (corners.length >= CORNERS)
+    cornerGrip = {
+      x: [...bins.map((b) => b.speed), bins.at(-1)!.speed + BEYOND],
+      y: [...bins.map((b) => b.grip), 1],
+    }
+  else unidentified.push("corner grip")
+
   return {
     power,
     drag,
     tow,
-    used: { runs: fits.length, alone: alone.length, towed: towed.length },
+    cornerGrip,
+    used: { runs: fits.length, alone: alone.length, towed: towed.length, corners: corners.length },
     residual,
     unidentified,
   }
@@ -213,4 +333,29 @@ function leastSquares(rows: readonly Row[]): { power: number; drag: number } {
   }
   const det = s11 * s22 - s12 * s12
   return { power: (s1y * s22 - s2y * s12) / det, drag: (s1y * s12 - s2y * s11) / det }
+}
+
+/** Apexes grouped by corner, each corner's grip the best attempts reached, at its typical speed. */
+function cornerGrips(all: readonly { s: number; speed: number; use: number }[], length: number) {
+  const sorted = [...all].sort((a, b) => a.s - b.s)
+  const groups: (typeof sorted)[] = []
+  for (const a of sorted) {
+    const last = groups.at(-1)
+    if (last && a.s - last.at(-1)!.s <= SAME_CORNER) last.push(a)
+    else groups.push([a])
+  }
+  // A corner across the start line is one corner, not two.
+  const [first, last] = [groups[0], groups.at(-1)]
+  if (first && last && first !== last && first[0]!.s + length - last.at(-1)!.s <= SAME_CORNER)
+    groups[0] = [...groups.pop()!, ...first]
+  return groups
+    .filter((g) => g.length >= APEXES)
+    .map((g) => ({
+      speed: median(g.map((a) => a.speed)),
+      grip: quantile(
+        g.map((a) => a.use),
+        BEST,
+      ),
+    }))
+    .filter((c) => c.grip <= MOST_GRIP)
 }

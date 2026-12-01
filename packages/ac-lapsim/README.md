@@ -52,4 +52,5 @@ found.lap.time // the same as simulate(car, found.setup, track, calibration).tim
   brakes and tires allow. The readings of AC's data it relies on are listed at
   the top of `sim.ts`.
 - `splitLaps`, `matchGearing` and `gapsAhead` read real laps from positions
-  over time; `calibrate` fits power, drag and the tow to them.
+  over time; `calibrate` fits power, drag and the tow to them, and cornering
+  grip by corner speed from the apexes drivers slow for.

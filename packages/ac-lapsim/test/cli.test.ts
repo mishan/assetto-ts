@@ -55,6 +55,20 @@ describe("the command line", () => {
     )
   })
 
+  it("takes corners with the calibration's grip by corner speed", async () => {
+    const file = join(dir, "grip.json")
+    await writeFile(
+      file,
+      JSON.stringify({ power: 1, drag: 1, cornerGrip: { x: [10, 40], y: [0.5, 0.5] } }),
+    )
+    const plain = JSON.parse((await run("--car", carDir, "--track", layout)).out)
+    const { code, out } = await run("--car", carDir, "--track", layout, "--calibration", file)
+    expect(code).toBe(0)
+    const gripped = JSON.parse(out)
+    expect(gripped.lapTime).toBeGreaterThan(plain.lapTime)
+    expect(gripped.assumptions).toContain("braking and traction grip as the car's files state them")
+  })
+
   it.each([
     [["--track", "x"], /usage: ac-lapsim/],
     [["--car", "x", "--track", "y", "--fuel", "lots"], /--fuel needs a number/],
@@ -75,6 +89,7 @@ describe("the command line", () => {
     [{ drag: -1 }, /drag isn't a positive number/],
     [{ tow: { x: [5, 15], y: [0.2] } }, /tow isn't two lists of numbers/],
     [{ tow: null }, /tow isn't a curve/],
+    [{ cornerGrip: { x: [10], y: ["x"] } }, /cornerGrip isn't two lists of numbers/],
     [null, /isn't a calibration/],
   ])(
     "exits 1 on a calibration %j that isn't one, naming the file",
