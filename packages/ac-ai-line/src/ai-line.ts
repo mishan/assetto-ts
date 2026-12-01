@@ -27,7 +27,7 @@ export interface LinePoint {
   /** Meters from the line to the track edge on each side. */
   left: number
   right: number
-  /** The track surface's unit normal; straight up when the file has no per-point extras. */
+  /** The track surface's unit normal; straight up when the file has no per-point extras or a point's normal has no direction. */
   normal: Vec3
 }
 
@@ -84,7 +84,10 @@ export function parseFastLane(buf: Buffer): LinePoint[] {
       p.speed = buf.readFloatLE(o)
       p.left = buf.readFloatLE(o + 20)
       p.right = buf.readFloatLE(o + 24)
-      p.normal = [buf.readFloatLE(o + 36), buf.readFloatLE(o + 40), buf.readFloatLE(o + 44)]
+      p.normal = unit(
+        [buf.readFloatLE(o + 36), buf.readFloatLE(o + 40), buf.readFloatLE(o + 44)],
+        p.normal,
+      )
       o += 72
     }
   }
@@ -278,11 +281,14 @@ export class Track {
       speed: mix(a.speed, b.speed),
       left: mix(a.left, b.left),
       right: mix(a.right, b.right),
-      normal: unit([
-        mix(a.normal[0], b.normal[0]),
-        mix(a.normal[1], b.normal[1]),
-        mix(a.normal[2], b.normal[2]),
-      ]),
+      normal: unit(
+        [
+          mix(a.normal[0], b.normal[0]),
+          mix(a.normal[1], b.normal[1]),
+          mix(a.normal[2], b.normal[2]),
+        ],
+        a.normal,
+      ),
     }
     const [lx, lz] = this.#left(lo)
     return {
@@ -328,7 +334,8 @@ export class Track {
   }
 }
 
-function unit([x, y, z]: Vec3): Vec3 {
-  const len = Math.hypot(x, y, z) || 1
-  return [x / len, y / len, z / len]
+/** `v` scaled to unit length, or `otherwise` when it has no length or direction to scale. */
+function unit([x, y, z]: Vec3, otherwise: Vec3): Vec3 {
+  const len = Math.hypot(x, y, z)
+  return len > 0 && Number.isFinite(len) ? [x / len, y / len, z / len] : otherwise
 }

@@ -84,6 +84,29 @@ describe("Track", () => {
     expect(Math.hypot(x, y)).toBeCloseTo(1, 6)
   })
 
+  it("keeps a normal unit length: scaled when it isn't, upright when it has no direction", () => {
+    const buf = fastLane(loop("left"))
+    const extras = buf.length - parseFastLane(buf).length * 72
+    const write = (i: number, n: number[]) => {
+      for (const [k, v] of n.entries()) buf.writeFloatLE(v, extras + i * 72 + 36 + k * 4)
+    }
+    write(1, [0, 2, 0])
+    write(2, [0, 0, 0])
+    write(3, [Number.NaN, 1, 0])
+    write(4, [0, 1, 0])
+    write(5, [0, -1, 0])
+    const points = parseFastLane(buf)
+    expect([1, 2, 3].map((i) => points[i]!.normal)).toEqual([
+      [0, 1, 0],
+      [0, 1, 0],
+      [0, 1, 0],
+    ])
+    // Halfway between opposite normals there's no direction to scale.
+    const t = new Track(points)
+    const mid = t.pointAt((points[4]!.s + points[5]!.s) / 2).normal
+    expect(Math.hypot(...mid)).toBeCloseTo(1, 6)
+  })
+
   it("refuses a racing line in a version nobody has measured", () => {
     const buf = fastLane(loop("left"))
     buf.writeUInt32LE(8, 0)

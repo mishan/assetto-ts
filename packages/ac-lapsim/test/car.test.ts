@@ -337,6 +337,11 @@ describe("a car's data", () => {
       /3rd\.rto has a line that isn't a ratio: 18\/\/25\|fast/,
     ],
     [
+      "a ratio too large to be a number",
+      { "3rd.rto": "18//25|1e999\n" },
+      /3rd\.rto has a line that isn't a ratio: 18\/\/25\|1e999/,
+    ],
+    [
       "a ratio file the setup names but the car lacks",
       { "3rd.rto": undefined },
       /3rd\.rto is missing/,
@@ -389,32 +394,41 @@ describe("curves", () => {
 })
 
 describe("every reading the game might not share", () => {
-  // Damage each file in ways that leave the reader a guess. The car must then
-  // name that file in a warning, or be refused: never guess in silence.
-  const damage = (file: string, body: string): [string, string][] => [
-    // setup.ini's only numbers are switches compared as text, not read as numbers.
-    ...(file === "setup.ini"
-      ? []
-      : ([["a stray byte after each number", body.replace(/(=|\|)(-?[0-9.]+)/g, "$1$2x")]] as [
-          string,
-          string,
-        ][])),
-    ...(file.endsWith(".lut") || file.endsWith(".rto")
-      ? ([["a line with no |", `${body}junk\n`]] as [string, string][])
-      : []),
-    ...(file.endsWith(".lut")
-      ? ([["its lines reversed", body.split("\n").reverse().join("\n")]] as [string, string][])
-      : []),
-  ]
-  const cases = Object.entries(CAR)
-    .filter(([file]) => file !== "ratios.rto")
-    .flatMap(([file, body]) =>
-      damage(file, body).map(([how, damaged]) => [file, how, damaged] as const),
-    )
+  // Damage the files one value or line at a time, in ways that leave the
+  // reader a guess. The car must then name that file in a warning, or be
+  // refused: never guess in silence. One at a time, so a warning about one
+  // value can't stand in for another. The tires here are one compound, so
+  // every number in them is read.
+  const used: Record<string, string> = {
+    ...CAR,
+    "tyres.ini": ["[HEADER]\nVERSION=10", tire("FRONT", 1.585), tire("REAR", 1.57)].join("\n"),
+  }
+  delete used["ratios.rto"]
+  const damage = (file: string, body: string): [string, string][] => {
+    const out: [string, string][] = []
+    for (const m of body.matchAll(/(?<=[=|,])-?[0-9.]+/g)) {
+      const at = m.index + m[0].length
+      out.push([
+        `a stray byte after ${m[0]} at ${m.index}`,
+        `${body.slice(0, at)}x${body.slice(at)}`,
+      ])
+    }
+    if (file.endsWith(".lut") || file.endsWith(".rto"))
+      out.push(["a line with no |", `${body}\njunk\n`])
+    if (file.endsWith(".lut"))
+      out.push(["its lines reversed", body.split("\n").reverse().join("\n")])
+    return out
+  }
+  const cases = Object.entries(used).flatMap(([file, body]) =>
+    damage(file, body).map(([how, damaged]) => [file, how, damaged] as const),
+  )
+  it("reads the undamaged files without a warning", () => {
+    expect(carFromFiles("touring", files(used)).warnings).toEqual([])
+  })
   it.each(cases)("%s with %s", (file, _how, damaged) => {
     let car: Car
     try {
-      car = read({ [file]: damaged })
+      car = carFromFiles("touring", files({ ...used, [file]: damaged }))
     } catch (e) {
       expect(e).toBeInstanceOf(CarDataError)
       return
@@ -439,6 +453,14 @@ describe("loading a car's folder", () => {
     const car = join(dir, "both")
     await unpack(car, files({ "car.ini": "[BASIC]\nTOTALMASS=1\n[FUEL]\nFUEL=1\nMAX_FUEL=1\n" }))
     await writeFile(join(car, "data.acd"), pack("both", files()))
+    expect((await loadCar(car)).mass).toBe(1050)
+  })
+
+  it("reads an archive whose file names are in another case", async () => {
+    const car = join(dir, "shouting")
+    await mkdir(car)
+    const upper = new Map([...files()].map(([k, v]) => [k.toUpperCase(), v]))
+    await writeFile(join(car, "data.acd"), pack("shouting", upper))
     expect((await loadCar(car)).mass).toBe(1050)
   })
 

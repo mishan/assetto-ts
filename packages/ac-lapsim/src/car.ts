@@ -137,7 +137,8 @@ export async function loadCar(carDir: string): Promise<Car> {
     }
     // The archive's key is the folder's name; under another name every byte
     // decodes, wrongly, so check the result reads as an ini at all.
-    if (!files.get("car.ini")?.toString("latin1").includes("[BASIC]"))
+    const carIni = [...files].find(([n]) => n.toLowerCase() === "car.ini")?.[1]
+    if (!carIni?.toString("latin1").includes("[BASIC]"))
       refuse(
         "data.acd has no car.ini, or doesn't open with this folder's name; the folder must be named as the game names the car",
       )
@@ -217,7 +218,8 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
       if (!line) continue
       const bar = line.indexOf("|")
       const ratio = atof(line.slice(bar + 1))
-      if (bar < 0 || !(ratio > 0)) fail(`${file} has a line that isn't a ratio: ${raw.trim()}`)
+      if (bar < 0 || !(ratio > 0) || !Number.isFinite(ratio))
+        fail(`${file} has a line that isn't a ratio: ${raw.trim()}`)
       if (!clean(line.slice(bar + 1), ratio)) warn(`${file} line ${line} read as ratio ${ratio}`)
       out.push({ label: line.slice(0, bar).trim(), ratio })
     }
@@ -236,7 +238,9 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
   const own = Array.from({ length: count }, (_, i) =>
     num("drivetrain.ini", "GEARS", `GEAR_${i + 1}`),
   )
-  const useSets = str("setup.ini", "GEARS", "USE_GEARSET") === "1"
+  const useSets =
+    str("setup.ini", "GEARS", "USE_GEARSET") !== undefined &&
+    num("setup.ini", "GEARS", "USE_GEARSET") === 1
   const sets: GearSet[] = []
   if (useSets) {
     for (const s of sections("setup.ini", /^GEAR_SET_\d+$/)) {
@@ -311,9 +315,12 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
       }
       return num("aero.ini", s, key)
     }
-    const position = (str("aero.ini", s, "POSITION") ?? "").split(",").map(atof)
+    const raw = (str("aero.ini", s, "POSITION") ?? "").split(",")
+    const position = raw.map(atof)
     if (position.length !== 3 || !position.every(Number.isFinite))
       fail(`aero.ini has no usable ${s}.POSITION`)
+    if (!position.every((v, i) => clean(raw[i]!, v)))
+      warn(`aero.ini ${s}.POSITION is "${raw.join(",")}"; read as ${position.join(",")}`)
     return {
       name: str("aero.ini", s, "NAME") ?? s,
       position: position as [number, number, number],
