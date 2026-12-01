@@ -3,7 +3,7 @@
  * the lap uses and the final drive, then the brake balance and the wings
  * with that gearing, then the gearing again with those, until a round
  * changes nothing. A gear the lap never reaches stays where it is, as
- * nothing here can tell what it's worth.
+ * nothing here can tell what it's worth, unless one below it must pass it.
  */
 
 import { type Car, type Lut, lut, type Range, type RatioSetting } from "./car.js"
@@ -220,6 +220,7 @@ export function optimize(car: Car, track: LapTrack, o: SearchOptions = {}): Foun
     // its picture of a lap is rough, so it doesn't replace the car's own.
     const ratios = gears.map((g) => g.choices.map((c) => c.ratio))
     let seed = current
+    let seedFastest = score(seed)
     for (let round = 0; round < MAX_ROUNDS; round++) {
       const now = laps(setupOf(seed))
       const e = exposure(car, setupOf(seed), o, track.step, [
@@ -238,15 +239,23 @@ export function optimize(car: Car, track: LapTrack, o: SearchOptions = {}): Foun
         score: score(at),
         distance: distance(at),
       }))
-      const chosen = pick(candidates, Math.min(...candidates.map((c) => c.score))).at
+      seedFastest = Math.min(seedFastest, ...candidates.map((c) => c.score))
+      const chosen = pick(candidates, seedFastest).at
       if (chosen.join() === seed.join()) break
       seed = chosen
     }
     const fromOwn = rounds(current)
     const fromSeed = seed.join() === current.join() ? fromOwn : rounds(seed)
-    const won = score(fromSeed.at) < score(fromOwn.at) ? fromSeed : fromOwn
+    // As fast as each other, the one nearer the car's own.
+    const won = pick(
+      [fromOwn, fromSeed].map((r) => ({ at: r, score: score(r.at), distance: distance(r.at) })),
+      Math.min(score(fromOwn.at), score(fromSeed.at)),
+    ).at
     current = won.at
-    const searched = won.searched
+    // Every gear the search moved, used or not: a proposal can move one the
+    // lap never reaches, to keep the gears falling.
+    const searched = new Set(won.searched)
+    for (const [i, g] of gears.entries()) if (g.setting && current[i] !== g.default) searched.add(i)
 
     /**
      * Each gear the lap uses together with the final, every pair of choices,

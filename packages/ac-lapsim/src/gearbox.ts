@@ -28,10 +28,11 @@ export interface Exposure {
 
 /**
  * Where the car pulls up flat out, a newton more at a point raises v^2 by
- * 2 ds / m for the rest of that stretch, so each later point is taken
- * ds / (m v) faster and saves ds / v^2 of that: ds^2 / m x the sum of 1 / v^3
- * to the stretch's end, where the driven tires can take it. Weights add over
- * the laps given, so a lap alone and
+ * 2 ds / m until the speed is next held to a limit (a corner's, the brakes'
+ * or the limiter's), through shifts on the way, so each point until then is
+ * taken ds / (m v) faster and saves ds / v^2 of that: ds^2 / m x the sum of
+ * 1 / v^3 to there, where the driven tires can take it. Weights add over the
+ * laps given, so a lap alone and
  * one in a tow count by their share.
  */
 export function exposure(
@@ -49,36 +50,36 @@ export function exposure(
   for (const { lap, weight } of laps) {
     if (weight <= 0) continue
     const n = lap.speed.length
-    let i = 0
-    while (i < n) {
-      if (!lap.pulling[i]) {
-        i++
-        continue
-      }
-      let end = i
-      while (end < n && lap.pulling[end]) end++
-      // From the stretch's end back, the sum of 1 / v^3 still to come.
-      let ahead = 0
-      const seen = new Set<number>()
-      const rows: { at: number; w: number }[] = []
-      for (let j = end - 1; j >= i; j--) {
-        const v = Math.max(1, lap.speed[j]!)
-        ahead += step / v ** 3
-        const mass = model.inertial(model.gearing(lap.gear[j]! - 1))
-        rows.push({ at: j, w: (weight * step * ahead) / mass })
-      }
-      for (const { at, w } of rows.reverse()) {
-        const v = lap.speed[at]!
-        const b = Math.min(bins - 1, Math.floor(v / BIN))
-        points[b]!.push({ worth: w, traction: lap.traction[at]! })
-        // A shift here loses its drive over v x its time: once a stretch a bin.
-        if (!seen.has(b)) {
-          seen.add(b)
-          shift[b]! += (w / step) * v
-        }
-      }
-      i = end
+    // Back round the lap twice from a held point, so every stretch runs to its
+    // end through shifts and across the start; the second time round counts.
+    // A lap held nowhere is one stretch a lap.
+    const anyHeld = lap.held.includes(true)
+    const start = anyHeld ? lap.held.indexOf(true) : 0
+    let ahead = 0
+    /** The stretch's speed bins, each at its first point going forward. */
+    let firsts = new Map<number, { w: number; v: number }>()
+    const flush = () => {
+      for (const [b, { w, v }] of firsts) shift[b]! += (w / step) * v
+      firsts = new Map()
     }
+    for (let k = 0; k < 2 * n; k++) {
+      const j = (((start - k) % n) + n) % n
+      if (lap.held[j] || (!anyHeld && j === start)) {
+        if (k >= n) flush()
+        ahead = 0
+        firsts = new Map()
+        if (lap.held[j]) continue
+      }
+      const v = Math.max(1, lap.speed[j]!)
+      ahead += step / v ** 3
+      if (k < n || !lap.pulling[j]) continue
+      const mass = model.inertial(model.gearing(lap.gear[j]! - 1))
+      const w = (weight * step * ahead) / mass
+      const b = Math.min(bins - 1, Math.floor(lap.speed[j]! / BIN))
+      points[b]!.push({ worth: w, traction: lap.traction[j]! })
+      firsts.set(b, { w, v: lap.speed[j]! })
+    }
+    flush()
   }
   return { points, shift }
 }
@@ -158,6 +159,9 @@ export function gearboxWorth(
   let lo = 0
   for (let i = 0; i < n; i++) {
     const hi = i < n - 1 ? crossing(F[i]![picks[i]!]!, F[i + 1]![picks[i + 1]!]!) : bins
+    // A gear the one above takes over from before it takes over itself is
+    // never in use: its band would count twice.
+    if (hi < lo) return Number.NEGATIVE_INFINITY
     worth += band(i, picks[i]!, lo, hi)
     if (i < n - 1) worth -= shift(i, picks[i + 1]!, hi)
     lo = hi
@@ -168,9 +172,9 @@ export function gearboxWorth(
 /**
  * The gearbox, one choice a gear, that gives the most drive where it's worth
  * most with this final: ratios falling from first to top, a shift's time
- * charged where it falls. `choices` lists each gear's ratios; `own` each
- * gear's current choice, kept where nothing tells choices apart. Undefined
- * when no choices fall gear to gear.
+ * charged where it falls, every gear in use somewhere. `choices` lists each
+ * gear's ratios; `own` each gear's current choice, kept where nothing tells
+ * choices apart. Undefined when no such gearbox falls gear to gear.
  */
 export function bestGearbox(
   car: Car,
@@ -219,6 +223,7 @@ export function bestGearbox(
         for (const [b, rb] of choices[i + 1]!.entries()) {
           if (!(rb < ra)) continue
           const hi = crossing(F[i]![a]!, F[i + 1]![b]!)
+          if (hi < lo) continue
           const value = here.value + band(i, a, lo, hi) - shift(i, b, hi) - stay(i, a)
           const was = next.get(key(a, b))
           if (!was || value > was.value) next.set(key(a, b), { value, from: p })

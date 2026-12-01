@@ -230,6 +230,44 @@ describe("searching a car's gearing", () => {
   })
 })
 
+describe("naming what the search changed", () => {
+  it("names every gear it moves, used or not, so its values give the gearbox it timed", () => {
+    // A lap in third at most, whose best third is taller than fourth's own: fourth must move too.
+    const c = car({
+      shiftUpMs: 126,
+      engine: {
+        torque: { x: [0, 3000, 6000, 9000], y: [150, 381.24, 300, 200] },
+        limiter: 8500,
+        idle: 1000,
+        inertia: 0.1,
+        turbos: [],
+      },
+      gears: {
+        kind: "each",
+        gears: [
+          setting("GEAR_1", [4, 3.2, 2.4], 2.4),
+          setting("GEAR_2", [2.5, 1.5], 1.5),
+          setting("GEAR_3", [1.818, 1.576, 1.333, 1.091], 1.333),
+          setting("GEAR_4", [1.429, 1.143, 0.857], 1.143),
+        ],
+      },
+      final: setting("FINAL_GEAR_RATIO", [4.5, 4, 3.5], 4),
+    })
+    const t = track([
+      ...Array(24).fill({ ...flat, curvature: 1 / 10.3612 }),
+      ...Array(287).fill(flat),
+      ...Array(10).fill({ ...flat, curvature: 1 / 81.1994 }),
+      ...Array(117).fill(flat),
+    ])
+    const found = optimize(c, t)
+    if (c.gears.kind !== "each") throw new Error("per-gear only")
+    const applied = c.gears.gears.map((g) =>
+      g.setting && g.setting in found.values ? g.choices[found.values[g.setting]!]!.ratio : g.own,
+    )
+    expect(applied).toEqual(found.setup.gears)
+  })
+})
+
 describe("searching a car's brake balance", () => {
   it.each([
     // 60% of the weight at the front and no load transfer: 60% front brakes hardest.

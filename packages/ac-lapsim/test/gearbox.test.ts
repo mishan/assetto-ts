@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 
-import { bestGearbox, type Exposure, gearboxWorth } from "../src/gearbox.js"
-import { ownSetup } from "../src/sim.js"
+import { bestGearbox, type Exposure, exposure, gearboxWorth } from "../src/gearbox.js"
+import { type Lap, ownSetup } from "../src/sim.js"
 import { car } from "./support/car.js"
 
 /** A small deterministic generator, so a failing seed can be run again. */
@@ -22,6 +22,39 @@ function randomExposure(r: () => number): Exposure {
   const shift = Float64Array.from({ length: bins }, () => (r() < 0.5 ? r() * 0.2 : 0))
   return { points, shift }
 }
+
+describe("what more drive is worth on a lap", () => {
+  it("is ds^2 / m x the sum of 1 / v^3 on to where the speed is next held, through shifts and across the start", () => {
+    // Held at point 2; pulling at 3, 4, 0 and 1; shifting at 5, still on the way up.
+    const speed = [30, 35, 25, 10, 15, 20]
+    const lap: Lap = {
+      time: 0,
+      speed,
+      gear: speed.map(() => 1),
+      rpm: speed.map(() => 0),
+      limiter: 0,
+      gas: speed.map(() => 1),
+      pulling: [true, true, false, true, true, false],
+      traction: speed.map((_, i) => 1000 + i),
+      held: [false, false, true, false, false, false],
+    }
+    const c = car({})
+    const e = exposure(c, ownSetup(c), {}, 2, [{ lap, weight: 1 }])
+    const after = (from: number[]) => from.reduce((t, i) => t + 2 / speed[i]! ** 3, 0)
+    const expected = new Map([
+      [3, after([3, 4, 5, 0, 1])],
+      [4, after([4, 5, 0, 1])],
+      [0, after([0, 1])],
+      [1, after([1])],
+    ])
+    const found = e.points.flat()
+    expect(found).toHaveLength(4)
+    for (const [i, sum] of expected) {
+      const p = found.find((x) => x.traction === 1000 + i)!
+      expect(p.worth).toBeCloseTo((2 * sum) / 1000, 15)
+    }
+  })
+})
 
 describe("the gearbox dynamic programming proposes", () => {
   const seeds = Array.from({ length: 60 }, (_, i) => i + 1)
