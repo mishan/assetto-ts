@@ -76,6 +76,25 @@ describe("a lap, against what can be worked out by hand", () => {
     for (const s of lap(strong, circle(r, bank)).speed) expect(s).toBeCloseTo(v, 1)
   })
 
+  it("sets a wing to the setup's angle, its drag and lift read there", () => {
+    // A 1 m^2 wing whose drag coefficient rises from 0 at 0 degrees to 1 at 10.
+    const wing = {
+      ...car().wings[0]!,
+      name: "REAR",
+      chord: 1,
+      span: 1,
+      cdGain: 1,
+      cd: { x: [0, 10], y: [0, 1] },
+      setting: { setting: "WING_1", min: 0, max: 10, step: 1 },
+    }
+    const c = car({ gears: oneGear, wings: [car().wings[0]!, wing] })
+    const t = track(Array.from({ length: 10000 }, () => flat))
+    const topAt = (angle: number) =>
+      Math.max(...simulate(c, { ...ownSetup(c), wingAngles: { WING_1: angle } }, t).speed)
+    expect(topAt(10)).toBeCloseTo(Math.sqrt(2667 / (0.5 * 1.2 * (0.6 + 1))), 0)
+    expect(topAt(0)).toBeCloseTo(Math.sqrt(2667 / (0.5 * 1.2 * 0.6)), 0)
+  })
+
   it("loses grip as a tire's load rises, at the static load on each tire", () => {
     const c = car({ wings: [] }, { lsExpY: 0.8, fz0: 3000 })
     const strong = { ...c, engine: { ...c.engine, torque: { x: [0, 10000], y: [2000, 2000] } } }

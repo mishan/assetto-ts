@@ -76,6 +76,8 @@ export interface Wing {
   /** By ground height, meters; absent as above. */
   clHeight: Lut | undefined
   cdHeight: Lut | undefined
+  /** The angles the setup offers, its `[WING_n]` setting `angle`'s degrees; none when it can't change. */
+  setting?: Range
 }
 
 export interface Turbo {
@@ -380,6 +382,7 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
       }
       return num("aero.ini", s, key)
     }
+    const setting = range(s)
     const raw = (str("aero.ini", s, "POSITION") ?? "").split(",")
     const position = raw.map(atof)
     if (position.length !== 3 || !position.every(Number.isFinite))
@@ -398,6 +401,7 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
       cd: named("LUT_AOA_CD"),
       clHeight: named("LUT_GH_CL"),
       cdHeight: named("LUT_GH_CD"),
+      ...(setting ? { setting } : {}),
     }
   })
   if (sections("aero.ini", /^DYNAMIC_CONTROLLER_\d+$/).length > 0)

@@ -258,6 +258,58 @@ describe("searching a car's brake balance", () => {
   })
 })
 
+describe("searching a car's wings", () => {
+  /** The box car with a rear wing set from 0 to 10 degrees, at 5 of its own: lift to 3, drag to 0.6. */
+  const winged = () =>
+    box({
+      wings: [
+        car().wings[0]!,
+        {
+          ...car().wings[0]!,
+          name: "REAR",
+          position: [0, 0.5, -1.8],
+          angle: 5,
+          clGain: 1,
+          cdGain: 1,
+          cl: { x: [0, 10], y: [0, 3] },
+          cd: { x: [0, 10], y: [0, 0.6] },
+          setting: { setting: "WING_1", min: 0, max: 10, step: 1 },
+        },
+      ],
+    })
+  const bend = track(Array.from({ length: 471 }, () => ({ ...flat, curvature: 1 / 150 })))
+
+  it.each([
+    ["none on an oval taken flat out, where only its drag counts", oval, {}, 0],
+    [
+      "all of it round a long bend its grip holds the car to, on an engine to spare",
+      bend,
+      { torque: { x: [0, 10000], y: [2000, 2000] } },
+      10,
+    ],
+  ])("sets %s", (_, t, engine, angle) => {
+    const c = winged()
+    expect(optimize({ ...c, engine: { ...c.engine, ...engine } }, t).values.WING_1).toBe(angle)
+  })
+
+  it("gears for the wing it chooses", () => {
+    const found = optimize(winged(), oval)
+    const fixed = winged()
+    fixed.wings[1] = { ...fixed.wings[1]!, angle: found.values.WING_1! }
+    delete fixed.wings[1].setting
+    const geared = optimize(fixed, oval)
+    expect([found.setup.gears, found.setup.final]).toEqual([geared.setup.gears, geared.setup.final])
+  })
+
+  it("says what the wing it chooses gains over the car's own", () => {
+    const c = winged()
+    const found = optimize(c, bend)
+    const own = simulate(c, { ...found.setup, wingAngles: { WING_1: 5 } }, bend).time
+    expect(found.worth.WING_1).toBeGreaterThan(0)
+    expect(found.worth.WING_1).toBeCloseTo(own - found.lap.time, 6)
+  })
+})
+
 describe("choosing among laps as fast as each other", () => {
   it("takes the one nearest the car's own within a hundredth of the fastest seen, not of the one in hand", () => {
     // Each 0.008 s faster than the last: a step at a time, all ties; from the fastest, only the last two.

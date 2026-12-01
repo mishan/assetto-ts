@@ -20,6 +20,7 @@ export const CAR: Record<string, string> = {
     "[FINAL_GEAR_RATIO]\nRATIOS=final.rto",
     "[FRONT_BIAS]\nMIN=70\nMAX=85\nSTEP=1",
     "[FUEL]\nMIN=1\nMAX=60\nSTEP=1",
+    "[WING_1]\nMIN=0\nMAX=10\nSTEP=1",
   ].join("\n"),
   "1st.rto": "13//38|2.923 ; Hewland\n13//37|2.9\n",
   "3rd.rto": "18//25|1.389\n21//26|1.238\n17//19|1.118\n",

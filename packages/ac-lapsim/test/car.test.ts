@@ -189,6 +189,13 @@ describe("a car's data", () => {
     ])
   })
 
+  it("reads the angles the setup offers each wing, by the aero.ini wing its section names", () => {
+    expect(read().wings.map((w) => w.setting)).toEqual([
+      undefined,
+      { setting: "WING_1", min: 0, max: 10, step: 1 },
+    ])
+  })
+
   it("reads the brake balance and fuel the setup offers", () => {
     expect(read().ranges).toEqual({
       frontBias: { setting: "FRONT_BIAS", min: 70, max: 85, step: 1 },
