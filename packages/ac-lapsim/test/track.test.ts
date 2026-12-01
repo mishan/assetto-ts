@@ -13,7 +13,7 @@ describe("a track from its racing line", () => {
   it.each([
     ["left", 1 / 100],
     ["right", -1 / 100],
-  ] as const)("reads a circle turned %s as curvature %d, positive to the left", (turn, k) => {
+  ] as const)("reads a circle turned %s as curvature %s, positive to the left", (turn, k) => {
     const t = trackFromLine(circle(100, turn))
     for (const p of t.points) expect(p.curvature).toBeCloseTo(k, 4)
   })
@@ -26,12 +26,13 @@ describe("a track from its racing line", () => {
     expect(Math.abs(t.step - 2)).toBeLessThan(0.01)
   })
 
-  it.each([
-    [0.4, 0.4],
-    [-0.3, -0.3],
-  ])("reads a surface leaning %d radians to the left as that bank", (bank, expected) => {
+  it.each([0.4, -0.3])("reads a surface leaning %s radians to the left as that bank", (bank) => {
     for (const p of trackFromLine(circle(150, "left", bank)).points)
-      expect(p.bank).toBeCloseTo(expected, 3)
+      expect(p.bank).toBeCloseTo(bank, 3)
+  })
+
+  it("refuses a lap too short to measure a corner over", () => {
+    expect(() => trackFromLine(circle(15, "left"))).toThrow(/94 m lap is too short/)
   })
 
   it("reads the road's rise along the lap as its grade", () => {

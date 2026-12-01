@@ -360,7 +360,8 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
 
   const drive = str("drivetrain.ini", "TRACTION", "TYPE")
   const tires = { front: tire("FRONT"), rear: tire("REAR") }
-  // BASEY puts each wheel's center that far below the center of gravity.
+  // Read as each wheel's center being BASEY below the center of gravity, as
+  // the wheels' places in recorded replays bear out.
   const cgHeight =
     (tires.front.radius -
       num("suspensions.ini", "FRONT", "BASEY") +

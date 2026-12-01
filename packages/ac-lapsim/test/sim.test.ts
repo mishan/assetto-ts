@@ -66,6 +66,11 @@ function car(o: Partial<Car> = {}, t: Partial<Tire> = {}): Car {
   }
 }
 
+/** A gearbox with a single ratio of 1, so a test's numbers stay round. */
+const oneGear: Car["gears"] = {
+  kind: "each",
+  gears: [{ choices: [{ label: "", ratio: 1 }], own: 1, default: 0, snapped: false }],
+}
 const track = (points: Omit<TrackPoint, "s">[], step = 2): LapTrack => ({
   length: points.length * step,
   step,
@@ -95,10 +100,7 @@ describe("a lap, against what can be worked out by hand", () => {
       // 200 Nm through 1 x 4 on a 0.3 m tire is 2667 N; drag is 0.5 x 1.2 x 0.6 v^2; 4 tires x 20 N roll.
       const c = car(
         {
-          gears: {
-            kind: "each",
-            gears: [{ choices: [{ label: "", ratio: 1 }], own: 1, default: 0, snapped: false }],
-          },
+          gears: oneGear,
         },
         { rollingResistance0: 20 },
       )
@@ -167,6 +169,190 @@ describe("a lap, against what can be worked out by hand", () => {
       return lap(car({ wings: [] }), track(pts)).speed[480]!
     }
     expect(into(0.08)).toBeGreaterThan(into(-0.08) + 1)
+  })
+
+  /** One gear with torque to spare, so the tires, not the engine, set the acceleration. */
+  const gripLimited = (o: Partial<Car>, t: Partial<Tire> = {}) =>
+    car(
+      {
+        gears: oneGear,
+        engine: { torque: { x: [0, 1e6], y: [20000, 20000] }, limiter: 1e6, turbos: [] },
+        wings: [],
+        ...o,
+      },
+      t,
+    )
+  /** Each step's acceleration, where the car is speeding up. */
+  const accelerations = (speed: number[], step: number) =>
+    speed.flatMap((v, i) => {
+      const next = speed[i + 1]
+      return next !== undefined && next > v + 1e-9
+        ? [{ i, v, a: (next * next - v * v) / (2 * step) }]
+        : []
+    })
+  /** A hairpin, then a straight long enough to speed up on and brake from. */
+  const hairpinThen = (meters: number) =>
+    track([...Array(16).fill({ ...flat, curvature: 1 / 10 }), ...Array(meters / 2).fill(flat)])
+
+  it("pulls out of a corner as hard as the driven tires allow, with load moving back and downforce on the front", () => {
+    // Front drive, 60% on the front, 0.5 m high on a 2.5 m wheelbase, 1.2 grip,
+    // and a wing over the front axle whose lift curve makes 0.6 of its 1 m^2 at its 0.3 m height.
+    const wing: Car["wings"][number] = {
+      name: "FRONT",
+      position: [0, -0.2, 2.5 * 0.4],
+      chord: 1,
+      span: 1,
+      angle: 0,
+      clGain: 1,
+      cdGain: 0,
+      cl: { x: [0], y: [1] },
+      cd: undefined,
+      clHeight: { x: [0, 1], y: [0, 2] },
+      cdHeight: undefined,
+    }
+    const c = gripLimited({ drive: "FWD", frontWeight: 0.6, cgHeight: 0.5, wings: [wing] })
+    const { speed } = lap(c, hairpinThen(400))
+    const seen = accelerations(speed, 2).filter((x) => x.i > 20 && x.i < 100)
+    expect(seen.length).toBeGreaterThan(50)
+    for (const { v, a } of seen) {
+      const front = 1000 * G * 0.6 + 0.5 * 1.2 * v * v * 0.6
+      expect(a / ((1.2 * front) / (1000 * (1 + (1.2 * 0.5) / 2.5)))).toBeCloseTo(1, 2)
+    }
+  })
+
+  it("loses longitudinal grip as a tire's load rises", () => {
+    const c = gripLimited(
+      { drive: "FWD", frontWeight: 0.6, cgHeight: 0 },
+      { lsExpX: 0.8, fz0: 3000 },
+    )
+    const fz = (1000 * G * 0.6) / 2
+    const expected = (2 * 1.2 * (fz / 3000) ** (0.8 - 1) * fz) / 1000
+    for (const { a } of accelerations(lap(c, hairpinThen(400)).speed, 2).filter(
+      (x) => x.i > 20 && x.i < 100,
+    ))
+      expect(a).toBeCloseTo(expected, 2)
+  })
+
+  it("shares the tires' grip between turning and driving, on the way out of a corner", () => {
+    // Curvature easing from 1/20 to nothing over 200 m: the more the corner takes, the less is left to drive with.
+    const easing = Array.from({ length: 100 }, (_, i) => ({
+      ...flat,
+      curvature: (1 / 20) * (1 - i / 100),
+    }))
+    const t = track([
+      ...Array(30).fill({ ...flat, curvature: 1 / 20 }),
+      ...easing,
+      ...Array(200).fill(flat),
+    ])
+    const c = gripLimited({ drive: "FWD", frontWeight: 0.6, cgHeight: 0 })
+    const seen = accelerations(lap(c, t).speed, 2).filter((x) => x.i > 32 && x.i < 125)
+    expect(seen.length).toBeGreaterThan(40)
+    for (const { i, v, a } of seen) {
+      const use = (v * v * t.points[i]!.curvature) / (1.2 * G)
+      expect(a).toBeCloseTo(1.2 * G * 0.6 * Math.sqrt(1 - use * use), 1)
+    }
+  })
+
+  it("pays the tires' slip angle as drag on a steady corner", () => {
+    // 1500 N of drive on a 200 m circle, against nothing but the lateral force tilted back by the slip in use.
+    const c = car(
+      {
+        gears: oneGear,
+        engine: { torque: { x: [0, 1e6], y: [112.5, 112.5] }, limiter: 1e6, turbos: [] },
+        wings: [],
+      },
+      { frictionLimitAngle: 8 },
+    )
+    const r = 200
+    const resist = (v: number) => {
+      const lateral = (1000 * v * v) / r
+      return lateral * Math.sin((lateral / (1.2 * 1000 * G)) * ((8 * Math.PI) / 180))
+    }
+    let lo = 0
+    let hi = Math.sqrt(1.2 * G * r)
+    for (let k = 0; k < 60; k++) {
+      const mid = (lo + hi) / 2
+      if (resist(mid) < 1500) lo = mid
+      else hi = mid
+    }
+    expect(lo).toBeLessThan(Math.sqrt(1.2 * G * r) * 0.99)
+    for (const v of lap(c, circle(r)).speed) expect(v).toBeCloseTo(lo, 1)
+  })
+
+  it("brakes as hard as the tires allow, with load moving forward onto the front", () => {
+    // Brakes to spare, 0.8 load sensitivity: the share of load on each axle sets the grip.
+    const c = gripLimited(
+      { frontWeight: 0.4, cgHeight: 0.6, brakes: { maxTorque: 1e5, frontShare: 0.5 } },
+      { lsExpX: 0.8, fz0: 3000 },
+    )
+    const grip = (fz: number) => 2 * 1.2 * (fz / 3000) ** (0.8 - 1) * fz
+    let d = 10
+    for (let k = 0; k < 100; k++) {
+      const shift = (1000 * d * 0.6) / 2.5
+      d = (grip((1000 * G * 0.4 + shift) / 2) + grip((1000 * G * 0.6 - shift) / 2)) / 1000
+    }
+    const { speed } = lap(c, hairpinThen(400))
+    const slowing = speed.flatMap((v, i) => {
+      const next = speed[i + 1]
+      return next !== undefined && next < v - 1e-9 && i < speed.length - 5
+        ? [(v * v - next * next) / (2 * 2)]
+        : []
+    })
+    expect(slowing.length).toBeGreaterThan(20)
+    // The first step is where the speed up from the hairpin meets the braking for the next lap's.
+    for (const x of slowing.slice(1)) expect(x / d).toBeCloseTo(1, 2)
+  })
+
+  it("brakes with each wheel's brake torque when the tires could take more", () => {
+    // 500 Nm a wheel, 60% front, on 0.3 m tires: 2 x 500 / 0.3 = 3333 N, on tires that could take 3 g.
+    const c = gripLimited({ brakes: { maxTorque: 500, frontShare: 0.6 } }, { dxRef: 3, dyRef: 3 })
+    const { speed } = lap(c, hairpinThen(400))
+    const slowing = speed.flatMap((v, i) => {
+      const next = speed[i + 1]
+      return next !== undefined && next < v - 1e-9 ? [(v * v - next * next) / (2 * 2)] : []
+    })
+    expect(slowing.length).toBeGreaterThan(20)
+    for (const d of slowing) expect(d).toBeCloseTo((2 * 500) / 0.3 / 1000, 2)
+  })
+
+  it("loses time in every upshift and comes down the gears for a slow corner", () => {
+    const c = car({ wings: [] })
+    const t = hairpinThen(600)
+    const quick = lap(c, t)
+    expect(lap({ ...c, shiftUpMs: 200 }, t).time).toBeGreaterThan(quick.time + 0.01)
+    const fastest = quick.speed.indexOf(Math.max(...quick.speed))
+    expect(quick.gear[5]!).toBeLessThan(quick.gear[fastest]!)
+    // Braking into the hairpin, already down the box.
+    expect(quick.gear.at(-2)!).toBeLessThan(quick.gear[fastest]!)
+  })
+
+  it("boosts torque by a turbo's boost, held to its wastegate", () => {
+    const c = car({
+      gears: oneGear,
+      engine: {
+        torque: { x: [0, 10000], y: [200, 200] },
+        limiter: 20000,
+        turbos: [{ maxBoost: 0.8, wastegate: 0.5, referenceRpm: 1000, gamma: 1 }],
+      },
+    })
+    expect(top(c, straight(20000))).toBeCloseTo(Math.sqrt((2667 * 1.5) / (0.5 * 1.2 * 0.6)), 0)
+  })
+
+  it("counts only the stretches at the limiter as on it", () => {
+    // Drag holds this car at 84.8 m/s, 11,000 rpm in its one gear: 95% of a 11,580 rpm limiter.
+    const v = Math.sqrt(2667 / (0.5 * 1.2 * 0.6))
+    const rpm = ((v / 0.3) * 4 * 60) / (2 * Math.PI)
+    const c = car({
+      gears: oneGear,
+      engine: { torque: { x: [0, 20000], y: [200, 200] }, limiter: rpm / 0.95, turbos: [] },
+    })
+    expect(lap(c, straight(20000)).limiter).toBe(0)
+  })
+
+  it("refuses a setup with no gears", () => {
+    expect(() => simulate(car(), { gears: [], final: 4 }, straight(1000))).toThrow(
+      /at least one gear/,
+    )
   })
 })
 

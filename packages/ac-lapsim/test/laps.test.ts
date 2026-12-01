@@ -48,6 +48,21 @@ describe("laps from a car's samples", () => {
     expect(laps.every((l) => l.complete && l.offTrack === 0)).toBe(true)
   })
 
+  it("doesn't count a trip back over the line and forward again as a lap", () => {
+    // Over the line at 31.4 s, 12 m past it at 32 s, back 20 m over it, then on again.
+    const go = drive({ v: 20, seconds: 32, s0: 0 })
+    const back = drive({ v: -10, seconds: 2, t0: 32.05, s0: 12 })
+    const again = drive({ v: 20, seconds: 40, t0: 34.1, s0: lapLength - 8 })
+    const laps = splitLaps(line, [...go, ...back, ...again])
+    expect(laps.length).toBeGreaterThan(0)
+    for (const l of laps) expect(l.time).toBeCloseTo(lapLength / 20, 1)
+  })
+
+  it("marks both laps either side of a crossing nobody saw as incomplete", () => {
+    const samples = drive({ v: 50, seconds: 40 }).filter((x) => x.t < 24.5 || x.t > 26)
+    expect(splitLaps(line, samples).map((l) => l.complete)).toEqual([false, false])
+  })
+
   it("marks a lap with a stretch unseen as incomplete", () => {
     const samples = drive({ v: 50, seconds: 40 }).filter((x) => x.t < 20 || x.t > 20.8)
     expect(splitLaps(line, samples).map((l) => l.complete)).toEqual([false, true])
@@ -81,8 +96,7 @@ describe("the gearing a car ran", () => {
     final: setting([4, 3.8, 3.6], 4),
     tires: { front: { radius: 0.3 }, rear: { radius: 0.3 } },
   } as unknown as Car
-  /** Samples in each gear of a setup, on a tire rolling `factor` of its stated radius. */
-  /** A sample a twentieth of a second after the last, at speed v in gear g turning `rpm`. */
+  /** A sample at time t, at speed v in gear g turning `rpm`. */
   const at = (t: number, v: number, gear: number, rpm: number): Sample => ({
     t,
     pos: [0, 0, 0],
@@ -101,6 +115,35 @@ describe("the gearing a car ran", () => {
             at(i * 10 + k / 20, 30, i + 1, rpmOf(30, g * final, factor)),
           ),
     )
+
+  it("reads a front-driven car's gearing on its front tires, which never roll larger than stated", () => {
+    const fwd = {
+      ...car,
+      drive: "FWD",
+      tires: { front: { radius: 0.34 }, rear: { radius: 0.3 } },
+    } as unknown as Car
+    const on = (radius: number, factor: number) =>
+      turnsPerMeter(
+        run([2.9, 2, 1.2], 4, factor).map((x) => ({ ...x, rpm: (x.rpm * 0.3) / radius })),
+      )
+    expect(matchGearing(fwd, [on(0.34, 1)])).toEqual({
+      radiusFactor: expect.closeTo(1, 3),
+      matched: [{ setup: { gears: [2.9, 2, 1.2], final: 4 }, error: expect.closeTo(0, 3) }],
+    })
+    // With the final drive fixed, seen turning 2% slower than any tire this size could, it
+    // stays at the stated size and says it doesn't fit.
+    const fixedFinal = { ...fwd, final: setting([4], 4) } as Car
+    const big = matchGearing(fixedFinal, [on(0.34, 1.02)])
+    expect(big.radiusFactor).toBeLessThanOrEqual(1)
+    expect(big.matched[0]!.error).toBeGreaterThan(0.01)
+  })
+
+  it("says nothing fits a group with no gear seen, and lets it decide nothing", () => {
+    const seen = turnsPerMeter(run([3, 1.9, 1.15], 3.6, 0.99))
+    const { radiusFactor, matched } = matchGearing(car, [new Map(), seen])
+    expect(matched[0]!.error).toBe(Number.POSITIVE_INFINITY)
+    expect(radiusFactor).toBeCloseTo(0.99, 3)
+  })
 
   it("finds each group's legal gearing and the tire's rolling radius they share", () => {
     // Seen in top gear only, 1.15 x 3.8 on this tire is exactly 1.2 x 3.6 on one
@@ -129,9 +172,10 @@ describe("the gearing a car ran", () => {
       [...steady, ...spinning, ...crawling, ...neutral].sort((a, b) => a.t - b.t),
     )
     expect([...k.keys()].sort()).toEqual([1, 2, 3])
-    expect([k.get(1), k.get(2)]).toEqual([
+    expect([k.get(1), k.get(2), k.get(3)]).toEqual([
       expect.closeTo((3 * 4) / 0.3, 6),
       expect.closeTo((2 * 4) / 0.3, 6),
+      expect.closeTo((1.2 * 4) / 0.3, 6),
     ])
   })
 })

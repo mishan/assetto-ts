@@ -52,25 +52,35 @@ export function splitLaps(line: Track, samples: readonly Sample[]): RealLap[] {
   const laps: RealLap[] = []
   let current: (typeof placed)[number][] | undefined
   let start = 0
+  let seenAtStart = true
   for (let i = 1; i < placed.length; i++) {
     const a = placed[i - 1]!
     const b = placed[i]!
+    // Back over the line, the lap under way isn't one.
+    if (a.s < line.length * 0.1 && b.s > line.length * 0.9) {
+      current = undefined
+      continue
+    }
     // Forward over the line: from the lap's last tenth into its first.
     if (a.s > line.length * 0.9 && b.s < line.length * 0.1) {
       const before = line.length - a.s
       const crossed = a.t + ((b.t - a.t) * before) / (before + b.s)
+      // Unseen across the line, the crossing's time is a guess for both laps.
+      const seen = b.t - a.t <= MAX_GAP_S
       if (current) {
         const lap = current
         laps.push({
           start,
           time: crossed - start,
           samples: lap.map(({ off: _, ...x }) => x),
-          complete: lap.every((x, j) => j === 0 || x.t - lap[j - 1]!.t <= MAX_GAP_S),
+          complete:
+            seenAtStart && seen && lap.every((x, j) => j === 0 || x.t - lap[j - 1]!.t <= MAX_GAP_S),
           offTrack: Math.max(...lap.map((x) => x.off)),
         })
       }
       current = []
       start = crossed
+      seenAtStart = seen
     }
     current?.push(b)
   }
@@ -119,7 +129,7 @@ export function turnsPerMeter(samples: readonly Sample[]): Map<number, number> {
 
 export interface Matched {
   setup: Setup
-  /** The largest relative difference between a seen gear and the matched one. */
+  /** The largest relative difference between a seen gear and the matched one; Infinity when no gear was seen. */
   error: number
 }
 
@@ -134,7 +144,14 @@ export function matchGearing(
   car: Car,
   groups: readonly Map<number, number>[],
 ): { radiusFactor: number; matched: Matched[] } {
-  const radius = (car.tires.front.radius + car.tires.rear.radius) / 2
+  // The driven tires' radius, as the simulation turns the engine with it.
+  const driven =
+    car.drive === "FWD"
+      ? [car.tires.front]
+      : car.drive === "RWD"
+        ? [car.tires.rear]
+        : [car.tires.front, car.tires.rear]
+  const radius = driven.reduce((r, t) => r + t.radius, 0) / driven.length
   // Each gearbox the setup allows: per gear, its choices and the one a gear never seen keeps.
   const boxes =
     car.gears.kind === "each"
@@ -148,6 +165,14 @@ export function matchGearing(
   const finals = car.final.choices.map((c) => c.ratio)
   const fit = (seen: Map<number, number>, factor: number): Matched => {
     let best: Matched | undefined
+    if (seen.size === 0)
+      return {
+        setup: {
+          gears: boxes[0]!.map((g) => g.unseen),
+          final: car.final.choices[car.final.default]!.ratio,
+        },
+        error: Number.POSITIVE_INFINITY,
+      }
     for (const box of boxes)
       for (const final of finals) {
         let error = 0
@@ -164,9 +189,13 @@ export function matchGearing(
   }
   let bestFactor = 1
   let bestTotal = Number.POSITIVE_INFINITY
-  // Tires roll up to a few percent small under load; never larger than stated.
-  for (let factor = 0.95; factor <= 1.0001; factor += 0.0001) {
-    const total = groups.reduce((sum, g) => sum + fit(g, factor).error ** 2, 0)
+  // Tires roll up to a few percent small under load, never larger than stated.
+  // From the stated size down, so a tie goes to the smaller correction: seen in
+  // one setup alone, a final drive 5% lower on a tire 5% smaller turns the
+  // engine exactly the same.
+  for (let step = 0; step <= 500; step++) {
+    const factor = 1 - step * 0.0001
+    const total = groups.reduce((sum, g) => (g.size ? sum + fit(g, factor).error ** 2 : sum), 0)
     if (total < bestTotal) {
       bestTotal = total
       bestFactor = factor
@@ -176,9 +205,9 @@ export function matchGearing(
 }
 
 /**
- * Meters to the next car ahead on track at each of a car's samples, the
- * short way round, from the other cars' positions at that moment; Infinity
- * when no other car is out.
+ * Meters forward along the track to the next car at each of a car's samples,
+ * from the other cars' positions at that moment; Infinity when no other car
+ * is seen. A car exactly alongside isn't ahead.
  */
 export function gapsAhead(cars: readonly (readonly LapSample[])[], length: number): number[][] {
   const at = (samples: readonly LapSample[], t: number): number | undefined => {

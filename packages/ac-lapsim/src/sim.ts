@@ -13,7 +13,8 @@
  * - a wing's positive CL presses the car down;
  * - grip at a tire's load is `D_REF x (Fz / FZ0)^(LS_EXP - 1)`;
  * - rolling resistance per tire is `ROLLING_RESISTANCE_0 + ROLLING_RESISTANCE_1 x v^2` newtons;
- * - `MAX_TORQUE` is the whole car's brake torque, split by `FRONT_SHARE`.
+ * - `MAX_TORQUE` is each wheel's brake torque, times `FRONT_SHARE` at the front and the rest at the rear;
+ * - the limiter, cutting in and out, holds the car at its rpm.
  */
 
 import { type Car, lut, type Tire } from "./car.js"
@@ -63,6 +64,7 @@ export function ownSetup(car: Car): Setup {
 }
 
 export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions = {}): Lap {
+  if (setup.gears.length === 0) throw new Error("a setup needs at least one gear")
   const m = car.mass + (o.fuel ?? car.fuel.liters) * FUEL_KG_PER_L + (o.ballast ?? 0)
   const power = o.power ?? 1
   const dragScale = (o.drag ?? 1) * (1 - (o.tow ?? 0))
@@ -175,9 +177,9 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
   const ellipse = (capacity: number, use: number) =>
     capacity * Math.sqrt(Math.max(0, 1 - use * use))
 
-  // Forward: as hard as the engine and the driven tires allow, round until the
-  // speed back at the start settles. From the slowest corner that's one lap;
-  // with no corner to slow for, it's from rest up to where drag holds the car.
+  // Forward: as hard as the engine and the driven tires allow, round until a
+  // lap ends as the last did. From the slowest corner's limit, or from rest
+  // when no corner limits the car.
   const slowest = Math.min(...corner)
   const start = corner.indexOf(slowest)
   const forward = new Array<number>(n).fill(0)
@@ -186,12 +188,13 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
   let gear = bestGear(v)
   let shifting = 0
   let a = 0
-  for (let k = 0, settled = [Number.NaN, 0, 0]; k < MAX_LAPS * n; k++) {
+  for (let k = 0, settled = [Number.NaN, 0, 0]; ; k++) {
     const i = (start + k) % n
     if (i === start) {
       // Settled when a lap ends as the last did, mid-shift and gear included.
       const state = [v, gear, shifting]
       if (state.every((x, j) => Math.abs(x - settled[j]!) < 1e-9)) break
+      if (k >= MAX_LAPS * n) throw new Error(`the lap didn't settle in ${MAX_LAPS} laps`)
       settled = state
     }
     const capped = v > corner[i]!
@@ -225,7 +228,6 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
     const dt = ds / Math.max(v, 0.1)
     shifting = Math.max(0, shifting - dt)
     const next = Math.sqrt(Math.max(0, v * v + 2 * a * ds))
-    // The limiter holds the car at its rpm, as its cutting in and out averages to.
     v = push > 0 && next > limitSpeed ? limitSpeed : next
   }
 
@@ -233,25 +235,28 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
   // zone can run back past the start when drag through a long corner has left
   // the car slower than the corner's limit.
   const speed = forward.slice()
+  let decel = 0
   for (let k = 0; k <= 2 * n; k++) {
     const i = (((start - k) % n) + n) % n
-    const next = speed[(i + 1) % n]!
-    const vi = next
+    const vi = speed[(i + 1) % n]!
     const { lateral, normal } = need(i, vi)
-    const [f, r] = loads(vi, normal, -G)
+    // Load moves forward by as much as the car was slowing a step later.
+    const [f, r] = loads(vi, normal, -decel)
     const use = Math.min(1, Math.abs(m * lateral) / Math.max(1e-9, lateralCapacity(f, r)))
-    const brakeForce = car.brakes.maxTorque / ((car.tires.front.radius + car.tires.rear.radius) / 2)
     const front = Math.min(
-      brakeForce * car.brakes.frontShare,
+      (2 * car.brakes.maxTorque * car.brakes.frontShare) / car.tires.front.radius,
       ellipse(2 * mu(car.tires.front, f, false) * f, use),
     )
     const rear = Math.min(
-      brakeForce * (1 - car.brakes.frontShare),
+      (2 * car.brakes.maxTorque * (1 - car.brakes.frontShare)) / car.tires.rear.radius,
       ellipse(2 * mu(car.tires.rear, r, false) * r, use),
     )
-    const decel = (front + rear + drag(vi) + rolling(vi) + m * G * Math.sin(geometry[i]!.slope)) / m
-    const allowed = Math.sqrt(Math.max(0, vi * vi + 2 * decel * ds))
+    const most = (front + rear + drag(vi) + rolling(vi) + m * G * Math.sin(geometry[i]!.slope)) / m
+    const allowed = Math.sqrt(Math.max(0, vi * vi + 2 * most * ds))
+    decel = allowed < speed[i]! ? most : 0
     speed[i] = Math.min(speed[i]!, allowed)
+    // Braking, the driver goes down to the gear that pulls hardest at this speed.
+    if (speed[i]! < forward[i]!) gearAt[i] = Math.min(gearAt[i]!, bestGear(speed[i]!))
   }
 
   let time = 0

@@ -42,6 +42,8 @@ export async function loadTrack(layoutDir: string, step = 2): Promise<LapTrack> 
 
 export function trackFromLine(fastLane: Buffer, step = 2): LapTrack {
   const line = new Track(parseFastLane(fastLane))
+  if (line.length < 4 * SMOOTH_M)
+    throw new Error(`a ${line.length.toFixed(0)} m lap is too short to read`)
   const n = Math.max(3, Math.round(line.length / step))
   const ds = line.length / n
   const wrap = (s: number) => ((s % line.length) + line.length) % line.length
