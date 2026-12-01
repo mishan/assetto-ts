@@ -349,6 +349,16 @@ describe("a car's data", () => {
       { "car.ini": "[BASIC]\n[FUEL]\nFUEL=30\nMAX_FUEL=60\n" },
       /car\.ini has no usable BASIC\.TOTALMASS/,
     ],
+    [
+      "a brake share past 1",
+      { "brakes.ini": CAR["brakes.ini"]!.replace("FRONT_SHARE=0.78", "FRONT_SHARE=1.2") },
+      /brakes\.ini has a FRONT_SHARE of 1\.2; a share runs from 0 to 1/,
+    ],
+    [
+      "a brake torque below none",
+      { "brakes.ini": CAR["brakes.ini"]!.replace("MAX_TORQUE=2250", "MAX_TORQUE=-5") },
+      /brakes\.ini has a MAX_TORQUE of -5/,
+    ],
     ...["1.7", "(0=2|5000=1", "grip.lut"].map(
       (value) =>
         [

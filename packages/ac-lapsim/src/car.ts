@@ -400,6 +400,13 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
       tires.rear.radius -
       num("suspensions.ini", "REAR", "BASEY")) /
     2
+  const brakes = {
+    maxTorque: num("brakes.ini", "DATA", "MAX_TORQUE"),
+    frontShare: num("brakes.ini", "DATA", "FRONT_SHARE"),
+  }
+  if (!(brakes.maxTorque >= 0)) fail(`brakes.ini has a MAX_TORQUE of ${brakes.maxTorque}`)
+  if (!(brakes.frontShare >= 0 && brakes.frontShare <= 1))
+    fail(`brakes.ini has a FRONT_SHARE of ${brakes.frontShare}; a share runs from 0 to 1`)
   const absPresent =
     has("electronics.ini") && str("electronics.ini", "ABS", "PRESENT") !== undefined
       ? num("electronics.ini", "ABS", "PRESENT")
@@ -434,10 +441,7 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
     gearboxInertia: num("drivetrain.ini", "GEARBOX", "INERTIA"),
     wings,
     tires,
-    brakes: {
-      maxTorque: num("brakes.ini", "DATA", "MAX_TORQUE"),
-      frontShare: num("brakes.ini", "DATA", "FRONT_SHARE"),
-    },
+    brakes,
     abs: absPresent !== 0,
     warnings,
   }

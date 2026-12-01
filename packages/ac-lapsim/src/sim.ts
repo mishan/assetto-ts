@@ -27,6 +27,8 @@ const FUEL_KG_PER_L = 0.75
 /** Fast enough that no car here is limited by it rather than by its engine or drag. */
 const TOP_SPEED_CAP = 150
 /** Enough laps from rest for any car here to settle on the shortest loop. */
+/** Lateral acceleration, m/s^2, too small to need the tires. */
+const DRIFT = 0.05
 const MAX_LAPS = 2000
 
 /** The ratios a setup runs. */
@@ -121,11 +123,11 @@ export function forces(car: Car, setup: Setup, o: SimOptions = {}) {
 
   /** Load on each tire of the front and rear axles, given longitudinal acceleration a and normal acceleration n. */
   const loads = (v: number, n: number, a: number): [number, number] => {
-    const down = q(v) * cla
     const transfer = (m * a * car.cgHeight) / car.wheelbase
-    const front = m * n * car.frontWeight + q(v) * claFront - transfer
-    const rear = m * n * (1 - car.frontWeight) + (down - q(v) * claFront) + transfer
-    return [Math.max(0, front) / 2, Math.max(0, rear) / 2]
+    // With one axle lifted, the other carries everything.
+    const total = Math.max(0, m * n + q(v) * cla)
+    const front = Math.min(total, Math.max(0, m * n * car.frontWeight + q(v) * claFront - transfer))
+    return [front / 2, (total - front) / 2]
   }
   const mu = (t: Tire, fz: number, lateral: boolean) => {
     const [ref, exp, table] = lateral
@@ -216,8 +218,9 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
     const { lateral, normal } = need(i, v)
     const [f, r] = loads(v, normal, 0)
     const cap = lateralCapacity(f, r)
-    // Unloaded over a crest, a car that needn't turn just flies on.
-    if (lateral === 0) return 0
+    // Unloaded over a crest, a car that needs next to no turn flies on: at
+    // DRIFT it strays centimeters in its second or so off the ground.
+    if (Math.abs(lateral) < DRIFT) return 0
     return cap > 0 ? Math.abs(m * lateral) / cap : Number.POSITIVE_INFINITY
   }
 
@@ -228,7 +231,8 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
   const corner = points.map((_, i) => {
     if (lateralUse(i, TOP_SPEED_CAP) <= 1) return TOP_SPEED_CAP
     const p = geometry[i]!
-    const neutral = p.k * p.sin > 0 ? Math.sqrt((G * p.sin * Math.cos(p.slope)) / (p.k * p.cos)) : 0
+    const still = (G * p.sin * Math.cos(p.slope)) / (p.k * p.cos - p.vertical * p.sin)
+    const neutral = p.k * p.sin > 0 && still > 0 && Number.isFinite(still) ? Math.sqrt(still) : 0
     let lo = Math.min(neutral, TOP_SPEED_CAP)
     if (lateralUse(i, lo) > 1)
       throw new Error(`no speed holds the car ${points[i]!.s.toFixed(0)} m round the lap`)
@@ -361,17 +365,22 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
     }
     // Skip the solve where even no braking at all leaves the car fast enough:
     // drag, rolling and the climb alone, on the mass that makes them least.
+    // It's a lower bound because brake and slip forces are never negative; no
+    // test can show a looser one, as any working brake dwarfs the difference.
     const unbraked = drag(vi) + rolling(vi) + m * G * Math.sin(geometry[i]!.slope)
-    const least =
-      unbraked /
-      model.inertial(0, unbraked < 0 ? { front: false, rear: false } : { front: true, rear: true })
+    const bare = model.inertial(0, { front: false, rear: false })
+    const whole = model.inertial(0, { front: true, rear: true })
+    const least = Math.min(unbraked / bare, unbraked / whole)
     if (speed[i]! <= Math.sqrt(Math.max(0, vi * vi + 2 * least * ds))) continue
     // The deceleration that moves just the load that allows it. Taken from
     // the step before, it can swing step to step without ABS: as load leaves
     // the rear, its grip falls, and with it everything the bias allows.
-    let lo = -10 * G
-    let hi = 10 * G
-    for (let j = 0; j < 30; j++) {
+    // Between the least it could be and the most: every brake force whole and
+    // the slip drag at its largest.
+    let lo = least
+    const top = frontBrake + rearBrake + unbraked + m * Math.abs(lateral)
+    let hi = Math.max(top / bare, top / whole)
+    for (let j = 0; j < 60 && hi - lo > 1e-3; j++) {
       const mid = (lo + hi) / 2
       if (braking(mid) > mid) lo = mid
       else hi = mid
