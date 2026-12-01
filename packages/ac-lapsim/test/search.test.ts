@@ -230,6 +230,24 @@ describe("searching a car's gearing", () => {
   })
 })
 
+describe("searching a car's brake balance", () => {
+  it.each([
+    // 60% of the weight at the front and no load transfer: 60% front brakes hardest.
+    ["without ABS, the balance that brakes hardest", false, 60],
+    ["with ABS, which brakes as hard on any, the car's own", true, 80],
+  ])("chooses, %s", (_, abs, percent) => {
+    const c = box({
+      frontWeight: 0.6,
+      cgHeight: 0,
+      abs,
+      brakes: { maxTorque: 1e5, frontShare: 0.8 },
+      ranges: { frontBias: { setting: "FRONT_BIAS", min: 50, max: 90, step: 5 } },
+    })
+    const found = optimize(c, hairpinThen)
+    expect([found.values.FRONT_BIAS, found.setup.frontShare]).toEqual([percent, percent / 100])
+  })
+})
+
 describe("choosing among laps as fast as each other", () => {
   it("takes the one nearest the car's own within a hundredth of the fastest seen, not of the one in hand", () => {
     // Each 0.008 s faster than the last: a step at a time, all ties; from the fastest, only the last two.

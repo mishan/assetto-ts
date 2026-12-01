@@ -15,6 +15,7 @@
  * - rolling resistance per tire is `ROLLING_RESISTANCE_0 + ROLLING_RESISTANCE_1 x v^2` newtons;
  * - `MAX_TORQUE` is each wheel's brake torque, times `FRONT_SHARE` at the front and the rest at the rear;
  * - `electronics.ini` `[ABS] PRESENT=1` lets each axle brake to its own grip;
+ * - the engine burns rpm x throttle x `CONSUMPTION` / 1000 liters a second, as Kunos' car.ini notes say;
  * - the limiter, cutting in and out, holds the car at its rpm.
  */
 
@@ -37,6 +38,8 @@ const MAX_LAPS = 2000
 export interface Setup {
   gears: number[]
   final: number
+  /** Share of the brakes' torque at the front; the car's own when absent. */
+  frontShare?: number
 }
 
 export interface SimOptions {
@@ -62,6 +65,8 @@ export interface Lap {
   rpm: number[]
   /** Share of the lap's distance spent on the limiter. */
   limiter: number
+  /** Liters the lap burns, where the car gives its consumption. */
+  fuel?: number
 }
 
 /** The ratios the car runs with no setup loaded. */
@@ -341,8 +346,9 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
   // zone can run back past the start when drag through a long corner has left
   // the car slower than the corner's limit.
   const speed = forward.slice()
-  const frontBrake = (2 * car.brakes.maxTorque * car.brakes.frontShare) / car.tires.front.radius
-  const rearBrake = (2 * car.brakes.maxTorque * (1 - car.brakes.frontShare)) / car.tires.rear.radius
+  const share = setup.frontShare ?? car.brakes.frontShare
+  const frontBrake = (2 * car.brakes.maxTorque * share) / car.tires.front.radius
+  const rearBrake = (2 * car.brakes.maxTorque * (1 - share)) / car.tires.rear.radius
   /** How far the pedal can go before an axle's brakes exceed its grip; an axle without brakes never does. */
   const reach = (grip: number, brake: number) =>
     brake > 0 ? grip / brake : Number.POSITIVE_INFINITY
@@ -409,13 +415,37 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
 
   let time = 0
   let limited = 0
+  let fuel = 0
   const rpm = speed.map((s, i) => rpmAt(s, gearAt[i]!))
   for (let i = 0; i < n; i++) {
-    const avg = (speed[i]! + speed[(i + 1) % n]!) / 2
-    time += ds / Math.max(avg, 0.1)
+    const v = speed[i]!
+    const next = speed[(i + 1) % n]!
+    const dt = ds / Math.max((v + next) / 2, 0.1)
+    time += dt
     if (rpm[i]! >= car.engine.limiter * 0.995) limited++
+    // The throttle that gives this step's speed change against what holds the
+    // car back, as a share of what the engine gives in its gear.
+    const gear = gearAt[i]!
+    const { lateral, normal } = need(i, v)
+    const [f, r] = loads(v, normal, 0)
+    const use = Math.min(1, Math.abs(m * lateral) / Math.max(1e-9, lateralCapacity(f, r, v)))
+    const wanted =
+      model.inertial(model.gearing(gear)) * ((next * next - v * v) / (2 * ds)) +
+      drag(v) +
+      rolling(v) +
+      cornering(m * Math.abs(lateral), use, car) +
+      m * G * Math.sin(geometry[i]!.slope)
+    const gas = Math.min(1, Math.max(0, wanted / Math.max(1e-9, force(v, gear))))
+    fuel += (Math.min(rpm[i]!, car.engine.limiter) * gas * (car.fuel.consumption ?? 0) * dt) / 1000
   }
-  return { time, speed, gear: gearAt.map((g) => g + 1), rpm, limiter: limited / n }
+  return {
+    time,
+    speed,
+    gear: gearAt.map((g) => g + 1),
+    rpm,
+    limiter: limited / n,
+    ...(car.fuel.consumption === undefined ? {} : { fuel }),
+  }
 }
 
 function rr(t: Tire, v: number): number {

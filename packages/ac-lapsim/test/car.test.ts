@@ -145,7 +145,7 @@ describe("a car's data", () => {
       car.drive,
       car.engine.limiter,
       car.engine.turbos,
-    ]).toEqual([1050, { liters: 30, max: 60 }, 0.582, "FWD", 8500, []])
+    ]).toEqual([1050, { liters: 30, max: 60, consumption: 0.0031 }, 0.582, "FWD", 8500, []])
     expect(car.cgHeight).toBeCloseTo(0.325 + 0.137, 6)
     expect([car.engine.inertia, car.gearboxInertia, car.tires.front.angularInertia]).toEqual([
       0.05, 0.014, 1.45,
@@ -187,6 +187,26 @@ describe("a car's data", () => {
       undefined,
       [],
     ])
+  })
+
+  it("reads the brake balance and fuel the setup offers", () => {
+    expect(read().ranges).toEqual({
+      frontBias: { setting: "FRONT_BIAS", min: 70, max: 85, step: 1 },
+      fuel: { setting: "FUEL", min: 1, max: 60, step: 1 },
+    })
+  })
+
+  it.each([
+    ["a setup that offers neither", "[GEARS]\nUSE_GEARSET=0", {}, []],
+    [
+      "a range that runs nowhere",
+      "[FRONT_BIAS]\nMIN=85\nMAX=70\nSTEP=1",
+      {},
+      ["setup.ini FRONT_BIAS runs from 85 to 70 in steps of 1; left out"],
+    ],
+  ])("reads no ranges from %s", (_, setup, ranges, warnings) => {
+    const car = read({ "setup.ini": setup })
+    expect([car.ranges, car.warnings]).toEqual([ranges, warnings])
   })
 
   it.each([

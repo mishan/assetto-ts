@@ -69,6 +69,35 @@ describe("the command line", () => {
     expect(gripped.assumptions).toContain("braking and traction grip as the car's files state them")
   })
 
+  it("fuels a race of so many laps, 15% over the sim's burn and a lap in reserve", async () => {
+    const plain = JSON.parse(
+      (await run("--car", carDir, "--track", layout, "--race-laps", "10")).out,
+    )
+    expect(plain.fuel.laps).toBe(10)
+    expect(plain.fuel.liters).toBeCloseTo(plain.fuel.perLap * 1.15 * 11, 6)
+    expect(plain.values.FUEL).toBe(Math.ceil(plain.fuel.liters))
+    const doubled = JSON.parse(
+      (await run("--car", carDir, "--track", layout, "--race-laps", "10", "--fuel-rate", "200"))
+        .out,
+    )
+    expect(doubled.fuel.perLap).toBeCloseTo(2 * plain.fuel.perLap, 6)
+  })
+
+  it("counts a timed race's laps from the lap time, and the lap the clock ends in", async () => {
+    const { lapTime, fuel } = JSON.parse(
+      (await run("--car", carDir, "--track", layout, "--race-minutes", "20")).out,
+    )
+    expect(fuel.laps).toBe(Math.ceil((20 * 60) / lapTime) + 1)
+  })
+
+  it("fills the tank, and says a stop is needed, when the race needs more", async () => {
+    const { values, assumptions } = JSON.parse(
+      (await run("--car", carDir, "--track", layout, "--race-laps", "500")).out,
+    )
+    expect(values.FUEL).toBe(60)
+    expect(assumptions.join("\n")).toMatch(/more than the car takes: a stop/)
+  })
+
   it.each([
     [["--track", "x"], /usage: ac-lapsim/],
     [["--car", "x", "--track", "y", "--fuel", "lots"], /--fuel needs a number/],
@@ -77,6 +106,18 @@ describe("the command line", () => {
     [
       ["--car", "x", "--track", "y", "--tow-weight", "1.5"],
       /--tow-weight needs a number from 0 to 1/,
+    ],
+    [
+      ["--car", "x", "--track", "y", "--race-laps", "0"],
+      /--race-laps needs a whole number of laps/,
+    ],
+    [
+      ["--car", "x", "--track", "y", "--race-laps", "2.5"],
+      /--race-laps needs a whole number of laps/,
+    ],
+    [
+      ["--car", "x", "--track", "y", "--race-laps", "10", "--race-minutes", "20"],
+      /a race is laps or minutes, not both/,
     ],
   ])("refuses %j as a usage mistake, with exit code 2", async (argv, message) => {
     const { code, err } = await run(...argv)

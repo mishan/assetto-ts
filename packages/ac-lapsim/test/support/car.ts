@@ -26,6 +26,7 @@ export function car(o: Partial<Car> = {}, t: Partial<Tire> = {}): Car {
     name: "test",
     mass: 1000,
     fuel: { liters: 0, max: 60 },
+    ranges: {},
     frontWeight: 0.5,
     wheelbase: 2.5,
     cgHeight: 0.45,

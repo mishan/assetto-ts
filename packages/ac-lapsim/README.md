@@ -1,34 +1,42 @@
 # ac-lapsim
 
 Simulates a lap of an Assetto Corsa car from the car's own physics data and a
-track's AI line, and finds the gearing that laps fastest.
+track's AI line, and finds the gearing and brake balance that lap fastest and
+the fuel a race needs.
 
 ```sh
 ac-lapsim --car content/cars/pm3dm_volvo_s40_btcc --track content/tracks/rt_daytona/tri-oval \
-  --calibration volvo.json
+  --calibration volvo.json --race-minutes 20
 ```
 
-prints the choice for each setting it searched, by its `setup.ini` section and
-the index into that setting's ratio file, with the lap times and what it
-assumed:
+prints the choice for each setting it searched, by its `setup.ini` section: for
+a ratio, the index into its ratio file; for the brake balance and fuel, the
+value. With them come the lap times, the race's fuel, and what it assumed:
 
 ```json
 {
   "car": "pm3dm_volvo_s40_btcc",
   "track": "tri-oval",
-  "values": { "GEAR_6": 13, "FINAL_GEAR_RATIO": 11 },
-  "ratios": { "gears": [2.933, 2.286, 1.867, 1.588, 1.4, 1.118], "final": 3.308 },
-  "lapTime": 53.08,
-  "towLapTime": 51.56,
+  "values": { "GEAR_6": 13, "FINAL_GEAR_RATIO": 11, "FRONT_BIAS": 78, "FUEL": 39 },
+  "ratios": { "gears": [2.933, 2.286, 1.867, 1.588, 1.4, 1.118], "final": 3.308, "frontShare": 0.78 },
+  "lapTime": 53.16,
+  "towLapTime": 51.6,
   "baselineLapTime": 59.17,
-  "assumptions": ["grip as the car's files state it"]
+  "fuel": { "perLap": 1.35, "laps": 24, "liters": 38.68 },
+  "assumptions": [
+    "grip as the car's files state it",
+    "fuel for 24 laps and one in reserve, 15% over the sim's burn of 1.35 l a lap",
+    "brake balance for the hardest braking in a straight line; turning in may want it further back"
+  ]
 }
 ```
 
 A gear the lap never uses isn't searched or named. `--calibration` takes the
 JSON `calibrate` returns; with a tow in it, the search also weighs a lap
 `--tow-gap` meters behind another car (15 by default), by `--tow-weight` (a
-half). It exits 2 on a usage mistake and 1 when the car or track can't be read.
+half). `--race-laps` or `--race-minutes` sets the race to fuel for, at the
+server's `--fuel-rate` (100 percent by default). It exits 2 on a usage mistake
+and 1 when the car or track can't be read.
 
 From code:
 
