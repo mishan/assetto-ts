@@ -69,6 +69,10 @@ export interface Lap {
   limiter: number
   /** Per track point: the throttle, 0 to 1. */
   gas: number[]
+  /** Per track point: speeding up flat out, as hard as the engine or the driven tires allow, off the limiter. */
+  pulling: boolean[]
+  /** Per track point: the most the driven tires can pull, newtons. */
+  traction: number[]
   /** Liters the lap burns, where the car gives its consumption. */
   fuel?: number
 }
@@ -204,6 +208,7 @@ export function forces(car: Car, setup: Setup, o: SimOptions = {}) {
   const gearing = (gear: number) => (rpmAt(1, gear) * 2 * Math.PI) / 60
   return {
     m,
+    radius,
     inertial,
     gearing,
     overall,
@@ -457,6 +462,8 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
   let limited = 0
   let fuel = 0
   const gas: number[] = []
+  const pulls: boolean[] = []
+  const tractions: number[] = []
   const rpm = speed.map((s, i) => rpmAt(s, gearAt[i]!))
   for (let i = 0; i < n; i++) {
     const v = speed[i]!
@@ -492,6 +499,8 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
     const throttle =
       onLimiter || spinning ? 1 : Math.min(1, Math.max(0, wanted / Math.max(1e-9, force(v, gear))))
     gas.push(throttle)
+    pulls.push(a > 1e-9 && !onLimiter && throttle >= 0.99)
+    tractions.push(traction)
     // Below idle the clutch slips and the engine turns at idle, as forces take it.
     const engine = Math.min(Math.max(rpm[i]!, car.engine.idle), car.engine.limiter)
     fuel += (engine * throttle * (car.fuel.consumption ?? 0) * dt) / 1000
@@ -503,6 +512,8 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
     rpm,
     limiter: limited / n,
     gas,
+    pulling: pulls,
+    traction: tractions,
     ...(car.fuel.consumption === undefined ? {} : { fuel }),
   }
 }

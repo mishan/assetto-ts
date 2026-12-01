@@ -8,6 +8,7 @@
 
 import { type Car, type Lut, lut, type Range, type RatioSetting } from "./car.js"
 import { type Lap, type Setup, type SimOptions, simulate } from "./sim.js"
+import { bestGearbox, exposure } from "./gearbox.js"
 import { type Candidate, pick } from "./pick.js"
 import type { LapTrack } from "./track.js"
 
@@ -210,38 +211,82 @@ export function optimize(car: Car, track: LapTrack, o: SearchOptions = {}): Foun
       return s
     }
 
-    // Each gear the lap uses together with the final, every pair of choices,
-    // until a round changes nothing: it's their product that sets the speed in
-    // that gear, so one at a time can stall short of it. Which gears a lap uses
-    // can change as the gearing does.
-    let fastest = score(current)
-    const searched = new Set<number>()
-    const fi = gears.length
-    const finals = final.setting ? [...final.choices.keys()] : [current[fi]!]
+    // Two starts, the faster kept: the car's own gearing, and what dynamic
+    // programming proposes. For each final, the proposal is the gearbox that
+    // gives the most drive where the current lap shows it's worth most, each
+    // run in full, the fastest kept and measured again until nothing proposed
+    // is faster. It weighs every combination of choices, where the rounds
+    // below move only from where they stand, so it can reach another basin;
+    // its picture of a lap is rough, so it doesn't replace the car's own.
+    const ratios = gears.map((g) => g.choices.map((c) => c.ratio))
+    let seed = current
     for (let round = 0; round < MAX_ROUNDS; round++) {
-      const now = laps(setupOf(current))
-      const used = new Set([...now.alone.gear, ...(now.towed?.gear ?? [])].map((g) => g - 1))
-      let changed = false
-      for (const i of [...used].sort()) {
-        const own = gears[i]!.setting ? [...gears[i]!.choices.keys()] : [current[i]!]
-        if (gears[i]!.setting) searched.add(i)
-        if (final.setting) searched.add(fi)
-        const candidates: Candidate<number[]>[] = [
-          { at: current, score: score(current), distance: distance(current) },
-        ]
-        for (const c of own)
-          for (const f of finals) {
-            const at = current.map((x, j) => (j === i ? c : j === fi ? f : x))
-            if (legal(at)) candidates.push({ at, score: score(at), distance: distance(at) })
+      const now = laps(setupOf(seed))
+      const e = exposure(car, setupOf(seed), o, track.step, [
+        { lap: now.alone, weight: 1 - weight },
+        ...(now.towed ? [{ lap: now.towed, weight }] : []),
+      ])
+      const own = seed.slice(0, gears.length)
+      const proposals = (final.setting ? [...final.choices.keys()] : [seed[gears.length]!])
+        .flatMap((f) => {
+          const box = bestGearbox(car, setupOf(seed), o, e, ratios, own, final.choices[f]!.ratio)
+          return box ? [[...box, f]] : []
+        })
+        .filter(legal)
+      const candidates: Candidate<number[]>[] = [seed, ...proposals].map((at) => ({
+        at,
+        score: score(at),
+        distance: distance(at),
+      }))
+      const chosen = pick(candidates, Math.min(...candidates.map((c) => c.score))).at
+      if (chosen.join() === seed.join()) break
+      seed = chosen
+    }
+    const fromOwn = rounds(current)
+    const fromSeed = seed.join() === current.join() ? fromOwn : rounds(seed)
+    const won = score(fromSeed.at) < score(fromOwn.at) ? fromSeed : fromOwn
+    current = won.at
+    const searched = won.searched
+
+    /**
+     * Each gear the lap uses together with the final, every pair of choices,
+     * until a round changes nothing: it's their product that sets the speed in
+     * that gear, so one at a time can stall short of it. Which gears a lap
+     * uses can change as the gearing does.
+     */
+    function rounds(from: number[]): { at: number[]; searched: Set<number> } {
+      let at = from
+      let fastest = score(at)
+      const searched = new Set<number>()
+      const fi = gears.length
+      const finals = final.setting ? [...final.choices.keys()] : [at[fi]!]
+      for (let round = 0; round < MAX_ROUNDS; round++) {
+        const now = laps(setupOf(at))
+        const used = new Set([...now.alone.gear, ...(now.towed?.gear ?? [])].map((g) => g - 1))
+        let changed = false
+        for (const i of [...used].sort()) {
+          const own = gears[i]!.setting ? [...gears[i]!.choices.keys()] : [at[i]!]
+          if (gears[i]!.setting) searched.add(i)
+          if (final.setting) searched.add(fi)
+          const candidates: Candidate<number[]>[] = [
+            { at, score: score(at), distance: distance(at) },
+          ]
+          for (const c of own)
+            for (const f of finals) {
+              const next = at.map((x, j) => (j === i ? c : j === fi ? f : x))
+              if (legal(next))
+                candidates.push({ at: next, score: score(next), distance: distance(next) })
+            }
+          fastest = Math.min(fastest, ...candidates.map((c) => c.score))
+          const chosen = pick(candidates, fastest).at
+          if (chosen.join() !== at.join()) {
+            at = chosen
+            changed = true
           }
-        fastest = Math.min(fastest, ...candidates.map((c) => c.score))
-        const chosen = pick(candidates, fastest).at
-        if (chosen.join() !== current.join()) {
-          current = chosen
-          changed = true
         }
+        if (!changed) break
       }
-      if (!changed) break
+      return { at, searched }
     }
 
     const values: Record<string, number> = {}
