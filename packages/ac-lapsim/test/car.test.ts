@@ -217,6 +217,18 @@ describe("a car's data", () => {
       ["setup.ini FRONT_BIAS runs from 85 to 70 in steps of 1; left out"],
     ],
     [
+      "a range with a value that isn't a number",
+      "[FUEL]\nMIN=5\nMAX=unknown\nSTEP=1",
+      {},
+      ["setup.ini FUEL has a MIN, MAX or STEP that isn't a number; left out"],
+    ],
+    [
+      "a range of steps too fine to count",
+      "[FUEL]\nMIN=10\nMAX=11\nSTEP=1e-16",
+      {},
+      ["setup.ini FUEL runs from 10 to 11 in steps of 1e-16; left out"],
+    ],
+    [
       "a range missing its step",
       "[FUEL]\nMIN=5\nMAX=60",
       {},

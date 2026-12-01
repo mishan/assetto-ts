@@ -42,6 +42,9 @@ export interface RatioSetting {
   snapped: boolean
 }
 
+/** More steps than this, and a range is no setup's: left out. */
+const MOST_STEPS = 10_000
+
 /** A setup.ini setting chosen from MIN to MAX in steps of STEP. */
 export interface Range {
   setting: string
@@ -259,12 +262,20 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
       warn(`setup.ini ${section} has no ${missing.join(" or ")}; left out`)
       return undefined
     }
-    const [min, max, step] = ["MIN", "MAX", "STEP"].map((k) => num("setup.ini", section, k)) as [
-      number,
-      number,
-      number,
-    ]
-    if (min <= max && step > 0) return { setting: section, min, max, step }
+    // A setting the setup can't be read for is left out, not the car refused:
+    // the car runs on as its files set it.
+    const raw = ["MIN", "MAX", "STEP"].map((k) => str("setup.ini", section, k)!)
+    const [min, max, step] = raw.map(atof) as [number, number, number]
+    if (![min, max, step].every(Number.isFinite)) {
+      warn(`setup.ini ${section} has a MIN, MAX or STEP that isn't a number; left out`)
+      return undefined
+    }
+    for (const [i, k] of ["MIN", "MAX", "STEP"].entries())
+      if (!clean(raw[i]!, [min, max, step][i]!))
+        warn(`setup.ini ${section}.${k} is "${raw[i]}"; read as ${[min, max, step][i]}`)
+    // A step too fine to count through is no setup's, and would never end.
+    if (min <= max && step > 0 && (max - min) / step <= MOST_STEPS && min + step !== min)
+      return { setting: section, min, max, step }
     warn(`setup.ini ${section} runs from ${min} to ${max} in steps of ${step}; left out`)
     return undefined
   }
