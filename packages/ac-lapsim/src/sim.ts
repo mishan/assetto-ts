@@ -11,9 +11,10 @@
  * - a turbo multiplies it by 1 + boost, boost rising as (rpm / REFERENCE_RPM)^GAMMA to MAX_BOOST,
  *   held to WASTEGATE;
  * - a wing's positive CL presses the car down;
- * - grip at a tire's load is `D_REF x (Fz / FZ0)^(LS_EXP - 1)`;
+ * - grip at a tire's load is `D_REF x (Fz / FZ0)^(LS_EXP - 1)`, or `D*_CURVE`'s by load where the tire has one;
  * - rolling resistance per tire is `ROLLING_RESISTANCE_0 + ROLLING_RESISTANCE_1 x v^2` newtons;
  * - `MAX_TORQUE` is each wheel's brake torque, times `FRONT_SHARE` at the front and the rest at the rear;
+ * - `electronics.ini` `[ABS] PRESENT=1` lets each axle brake to its own grip;
  * - the limiter, cutting in and out, holds the car at its rpm.
  */
 
@@ -26,6 +27,8 @@ const FUEL_KG_PER_L = 0.75
 /** Fast enough that no car here is limited by it rather than by its engine or drag. */
 const TOP_SPEED_CAP = 150
 /** Enough laps from rest for any car here to settle on the shortest loop. */
+/** Lateral acceleration, m/s^2, too small to need the tires. */
+const DRIFT = 0.05
 const MAX_LAPS = 2000
 
 /** The ratios a setup runs. */
@@ -69,10 +72,17 @@ export interface Shape {
   sin: number
   k: number
   slope: number
+  vertical: number
 }
 
 export function shape(p: TrackPoint): Shape {
-  return { cos: Math.cos(p.bank), sin: Math.sin(p.bank), k: p.curvature, slope: Math.atan(p.grade) }
+  return {
+    cos: Math.cos(p.bank),
+    sin: Math.sin(p.bank),
+    k: p.curvature,
+    slope: Math.atan(p.grade),
+    vertical: p.vertical,
+  }
 }
 
 /** The forces on a car in a setup, shared by a lap and by a calibration against real ones. */
@@ -113,15 +123,18 @@ export function forces(car: Car, setup: Setup, o: SimOptions = {}) {
 
   /** Load on each tire of the front and rear axles, given longitudinal acceleration a and normal acceleration n. */
   const loads = (v: number, n: number, a: number): [number, number] => {
-    const down = q(v) * cla
     const transfer = (m * a * car.cgHeight) / car.wheelbase
-    const front = m * n * car.frontWeight + q(v) * claFront - transfer
-    const rear = m * n * (1 - car.frontWeight) + (down - q(v) * claFront) + transfer
-    return [Math.max(0, front) / 2, Math.max(0, rear) / 2]
+    // With one axle lifted, the other carries everything.
+    const total = Math.max(0, m * n + q(v) * cla)
+    const front = Math.min(total, Math.max(0, m * n * car.frontWeight + q(v) * claFront - transfer))
+    return [front / 2, (total - front) / 2]
   }
   const mu = (t: Tire, fz: number, lateral: boolean) => {
-    const [ref, exp] = lateral ? [t.dyRef, t.lsExpY] : [t.dxRef, t.lsExpX]
-    return fz > 0 ? grip * ref * (fz / t.fz0) ** (exp - 1) : 0
+    const [ref, exp, table] = lateral
+      ? [t.dyRef, t.lsExpY, t.dyCurve]
+      : [t.dxRef, t.lsExpX, t.dxCurve]
+    if (!(fz > 0)) return 0
+    return grip * (table ? lut(table, fz) : ref * (fz / t.fz0) ** (exp - 1))
   }
   const lateralCapacity = (front: number, rear: number) =>
     2 * (mu(car.tires.front, front, true) * front + mu(car.tires.rear, rear, true) * rear)
@@ -129,9 +142,11 @@ export function forces(car: Car, setup: Setup, o: SimOptions = {}) {
   /** Acceleration toward the line's left the tires must supply at v, and the surface's normal acceleration. */
   const need = (p: Shape, v: number) => {
     const centripetal = v * v * p.k
+    // Through a dip the road pushes up harder, as if gravity grew; over a crest, less.
+    const gravity = G * Math.cos(p.slope) + v * v * p.vertical
     return {
-      lateral: centripetal * p.cos - G * p.sin * Math.cos(p.slope),
-      normal: G * p.cos * Math.cos(p.slope) + centripetal * p.sin,
+      lateral: centripetal * p.cos - gravity * p.sin,
+      normal: gravity * p.cos + centripetal * p.sin,
     }
   }
   const overall = setup.gears.map((g) => g * setup.final)
@@ -203,6 +218,9 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
     const { lateral, normal } = need(i, v)
     const [f, r] = loads(v, normal, 0)
     const cap = lateralCapacity(f, r)
+    // Unloaded over a crest, a car that needs next to no turn flies on: at
+    // DRIFT it strays centimeters in its second or so off the ground.
+    if (Math.abs(lateral) < DRIFT) return 0
     return cap > 0 ? Math.abs(m * lateral) / cap : Number.POSITIVE_INFINITY
   }
 
@@ -213,7 +231,8 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
   const corner = points.map((_, i) => {
     if (lateralUse(i, TOP_SPEED_CAP) <= 1) return TOP_SPEED_CAP
     const p = geometry[i]!
-    const neutral = p.k * p.sin > 0 ? Math.sqrt((G * p.sin * Math.cos(p.slope)) / (p.k * p.cos)) : 0
+    const still = (G * p.sin * Math.cos(p.slope)) / (p.k * p.cos - p.vertical * p.sin)
+    const neutral = p.k * p.sin > 0 && still > 0 && Number.isFinite(still) ? Math.sqrt(still) : 0
     let lo = Math.min(neutral, TOP_SPEED_CAP)
     if (lateralUse(i, lo) > 1)
       throw new Error(`no speed holds the car ${points[i]!.s.toFixed(0)} m round the lap`)
@@ -306,32 +325,67 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
   // zone can run back past the start when drag through a long corner has left
   // the car slower than the corner's limit.
   const speed = forward.slice()
-  let decel = 0
+  const frontBrake = (2 * car.brakes.maxTorque * car.brakes.frontShare) / car.tires.front.radius
+  const rearBrake = (2 * car.brakes.maxTorque * (1 - car.brakes.frontShare)) / car.tires.rear.radius
+  /** How far the pedal can go before an axle's brakes exceed its grip; an axle without brakes never does. */
+  const reach = (grip: number, brake: number) =>
+    brake > 0 ? grip / brake : Number.POSITIVE_INFINITY
   for (let k = 0; k <= 2 * n; k++) {
     const i = (((start - k) % n) + n) % n
     const vi = speed[(i + 1) % n]!
     const { lateral, normal } = need(i, vi)
-    // Load moves forward by as much as the car was slowing a step later.
-    const [f, r] = loads(vi, normal, -decel)
-    const use = Math.min(1, Math.abs(m * lateral) / Math.max(1e-9, lateralCapacity(f, r)))
-    const frontBrake = (2 * car.brakes.maxTorque * car.brakes.frontShare) / car.tires.front.radius
-    const rearBrake =
-      (2 * car.brakes.maxTorque * (1 - car.brakes.frontShare)) / car.tires.rear.radius
-    const frontGrip = ellipse(2 * mu(car.tires.front, f, false) * f, use)
-    const rearGrip = ellipse(2 * mu(car.tires.rear, r, false) * r, use)
-    const front = Math.min(frontBrake, frontGrip)
-    const rear = Math.min(rearBrake, rearGrip)
-    const most =
-      (front +
-        rear +
-        drag(vi) +
-        rolling(vi) +
-        cornering(m * Math.abs(lateral), use, car) +
-        m * G * Math.sin(geometry[i]!.slope)) /
-      // Braking, the engine's spinning down isn't counted: its own drag is left out too.
-      model.inertial(0, { front: frontBrake < frontGrip, rear: rearBrake < rearGrip })
-    const allowed = Math.sqrt(Math.max(0, vi * vi + 2 * most * ds))
-    decel = allowed < speed[i]! ? most : 0
+    /** The deceleration the brakes and tires give with load moved forward by `d`. */
+    const braking = (d: number) => {
+      const [f, r] = loads(vi, normal, -d)
+      const use = Math.min(1, Math.abs(m * lateral) / Math.max(1e-9, lateralCapacity(f, r)))
+      const frontGrip = ellipse(2 * mu(car.tires.front, f, false) * f, use)
+      const rearGrip = ellipse(2 * mu(car.tires.rear, r, false) * r, use)
+      // Without ABS the pedal goes only as far as the first axle to lock allows:
+      // the bias sets the other's share.
+      const pedal = Math.min(1, reach(frontGrip, frontBrake), reach(rearGrip, rearBrake))
+      const front = car.abs ? Math.min(frontBrake, frontGrip) : pedal * frontBrake
+      const rear = car.abs ? Math.min(rearBrake, rearGrip) : pedal * rearBrake
+      // A wheel held at its grip doesn't slow its own spin through the tire: the brake does.
+      const counted = car.abs
+        ? { front: frontBrake < frontGrip, rear: rearBrake < rearGrip }
+        : {
+            front: pedal === 1 || reach(frontGrip, frontBrake) !== pedal,
+            rear: pedal === 1 || reach(rearGrip, rearBrake) !== pedal,
+          }
+      return (
+        (front +
+          rear +
+          drag(vi) +
+          rolling(vi) +
+          cornering(m * Math.abs(lateral), use, car) +
+          m * G * Math.sin(geometry[i]!.slope)) /
+        // Braking, the engine's spinning down isn't counted: its own drag is left out too.
+        model.inertial(0, counted)
+      )
+    }
+    // Skip the solve where even no braking at all leaves the car fast enough:
+    // drag, rolling and the climb alone, on the mass that makes them least.
+    // It's a lower bound because brake and slip forces are never negative; no
+    // test can show a looser one, as any working brake dwarfs the difference.
+    const unbraked = drag(vi) + rolling(vi) + m * G * Math.sin(geometry[i]!.slope)
+    const bare = model.inertial(0, { front: false, rear: false })
+    const whole = model.inertial(0, { front: true, rear: true })
+    const least = Math.min(unbraked / bare, unbraked / whole)
+    if (speed[i]! <= Math.sqrt(Math.max(0, vi * vi + 2 * least * ds))) continue
+    // The deceleration that moves just the load that allows it. Taken from
+    // the step before, it can swing step to step without ABS: as load leaves
+    // the rear, its grip falls, and with it everything the bias allows.
+    // Between the least it could be and the most: every brake force whole and
+    // the slip drag at its largest.
+    let lo = least
+    const top = frontBrake + rearBrake + unbraked + m * Math.abs(lateral)
+    let hi = Math.max(top / bare, top / whole)
+    for (let j = 0; j < 60 && hi - lo > 1e-3; j++) {
+      const mid = (lo + hi) / 2
+      if (braking(mid) > mid) lo = mid
+      else hi = mid
+    }
+    const allowed = Math.sqrt(Math.max(0, vi * vi + 2 * lo * ds))
     speed[i] = Math.min(speed[i]!, allowed)
     // Braking, the driver goes down to the gear that pulls hardest at this speed.
     if (speed[i]! < forward[i]!) gearAt[i] = Math.min(gearAt[i]!, bestGear(speed[i]!))

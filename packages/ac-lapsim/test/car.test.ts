@@ -174,6 +174,40 @@ describe("a car's data", () => {
   })
 
   it.each([
+    ["written inline", "DY_CURVE=(0=2|5000=1)", {}],
+    ["in the file it names", "DY_CURVE=grip.lut", { "grip.lut": "0|2\n5000|1\n" }],
+  ])("reads a tire's grip by load from a table %s", (_, line, more) => {
+    const car = read({
+      "tyres.ini": CAR["tyres.ini"]!.replace("[FRONT_1]", `[FRONT_1]\n${line}`),
+      ...more,
+    })
+    expect(lut(car.tires.front.dyCurve!, 2500)).toBeCloseTo(1.5)
+    expect([car.tires.front.dxCurve, car.tires.rear.dyCurve, car.warnings]).toEqual([
+      undefined,
+      undefined,
+      [],
+    ])
+  })
+
+  it.each([
+    ["no electronics.ini", undefined, false],
+    ["ABS not present", "[ABS]\nPRESENT=0\n", false],
+    ["ABS present", "[ABS]\nPRESENT=1\n", true],
+    ["no [ABS]", "[TC]\nPRESENT=1\n", false],
+  ])("reads ABS from %s", (_, electronics, abs) => {
+    const car = read({ "electronics.ini": electronics })
+    expect([car.abs, car.warnings]).toEqual([abs, []])
+  })
+
+  it("reads an ABS value other than 0 or 1 as present, and says so", () => {
+    const car = read({ "electronics.ini": "[ABS]\nPRESENT=2\n" })
+    expect([car.abs, car.warnings]).toEqual([
+      true,
+      ["electronics.ini ABS.PRESENT is 2; read as present"],
+    ])
+  })
+
+  it.each([
     ["AWD2", "AWD"],
     ["RWD", "RWD"],
   ])("reads drive type %s as %s", (type, drive) => {
@@ -268,7 +302,7 @@ describe("a car's data", () => {
     expect(car.warnings).toEqual(warnings)
   })
 
-  it.each([
+  it.each<[string, Record<string, string | undefined>, RegExp]>([
     [
       "tires older than version 10",
       { "tyres.ini": "[HEADER]\nVERSION=7\n" },
@@ -315,6 +349,24 @@ describe("a car's data", () => {
       { "car.ini": "[BASIC]\n[FUEL]\nFUEL=30\nMAX_FUEL=60\n" },
       /car\.ini has no usable BASIC\.TOTALMASS/,
     ],
+    [
+      "a brake share past 1",
+      { "brakes.ini": CAR["brakes.ini"]!.replace("FRONT_SHARE=0.78", "FRONT_SHARE=1.2") },
+      /brakes\.ini has a FRONT_SHARE of 1\.2; a share runs from 0 to 1/,
+    ],
+    [
+      "a brake torque below none",
+      { "brakes.ini": CAR["brakes.ini"]!.replace("MAX_TORQUE=2250", "MAX_TORQUE=-5") },
+      /brakes\.ini has a MAX_TORQUE of -5/,
+    ],
+    ...["1.7", "(0=2|5000=1", "grip.lut"].map(
+      (value) =>
+        [
+          `a grip table that is ${value}`,
+          { "tyres.ini": CAR["tyres.ini"]!.replace("[FRONT_1]", `[FRONT_1]\nDY_CURVE=${value}`) },
+          /tyres\.ini FRONT_1\.DY_CURVE is .*: neither a table in parentheses nor a \.lut file the car has/,
+        ] satisfies [string, Record<string, string | undefined>, RegExp],
+    ),
   ])("refuses %s, naming the car and the file", (_, over, message) => {
     expect(() => read(over)).toThrow(CarDataError)
     expect(() => read(over)).toThrow(new RegExp(`^touring: ${message.source}`))
@@ -355,7 +407,12 @@ describe("every reading the game might not share", () => {
   // every number in them is read.
   const used: Record<string, string> = {
     ...CAR,
-    "tyres.ini": ["[HEADER]\nVERSION=10", tire("FRONT", 1.585), tire("REAR", 1.57)].join("\n"),
+    "tyres.ini": [
+      "[HEADER]\nVERSION=10",
+      `${tire("FRONT", 1.585)}\nDY_CURVE=(0=2|5000=1)`,
+      tire("REAR", 1.57),
+    ].join("\n"),
+    "electronics.ini": "[ABS]\nPRESENT=1\n",
   }
   delete used["ratios.rto"]
   const damage = (file: string, body: string): [string, string][] => {

@@ -19,6 +19,8 @@ export interface TrackPoint {
   bank: number
   /** Meters of rise a meter along. */
   grade: number
+  /** 1/m, how fast the climb steepens: positive through a dip, negative over a crest. */
+  vertical: number
 }
 
 export interface LapTrack {
@@ -85,11 +87,14 @@ export function trackFromLine(fastLane: Buffer, step = 2): LapTrack {
     const [fx, fz] = [Math.sin(h), Math.cos(h)]
     const { normal } = at(s)
     const rise = at(s + SMOOTH_M / 2).y - at(s - SMOOTH_M / 2).y
+    const slope = (c: number) =>
+      Math.atan((at(c + SMOOTH_M / 2).y - at(c - SMOOTH_M / 2).y) / SMOOTH_M)
     points.push({
       s,
       curvature: turned(s - SMOOTH_M / 2, s + SMOOTH_M / 2) / SMOOTH_M,
       bank: Math.asin(Math.max(-1, Math.min(1, normal[0] * fz - normal[2] * fx))),
       grade: rise / SMOOTH_M,
+      vertical: (slope(s + SMOOTH_M / 2) - slope(s - SMOOTH_M / 2)) / SMOOTH_M,
     })
   }
   return { length: line.length, step: ds, points }

@@ -92,6 +92,9 @@ export interface Tire {
   frictionLimitAngle: number
   /** Of the wheel and tire, kg m^2. */
   angularInertia: number
+  /** Grip by load per tire, N, where the tire gives a table in place of the `*_REF` and `LS_EXP*` curve. */
+  dxCurve?: Lut
+  dyCurve?: Lut
 }
 
 export interface Car {
@@ -116,6 +119,8 @@ export interface Car {
   /** The default compound. */
   tires: { front: Tire; rear: Tire }
   brakes: { maxTorque: number; frontShare: number }
+  /** With ABS each axle brakes to its own grip; without, the first to lock sets the pedal. */
+  abs: boolean
   /** What was read one way where the game's reading isn't known. */
   warnings: string[]
 }
@@ -290,6 +295,26 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
   const tire = (axle: "FRONT" | "REAR"): Tire => {
     const s = compound === 0 ? axle : `${axle}_${compound}`
     const n = (key: string) => num("tyres.ini", s, key)
+    // Inline as "(load=grip|load=grip)", or the name of a .lut file.
+    const table = (key: string): Lut | undefined => {
+      const raw = str("tyres.ini", s, key)
+      if (!raw) return undefined
+      const inline = /^\((.*)\)$/.exec(raw)
+      if (!inline) {
+        if (/\.lut$/i.test(raw) && has(raw)) return curve(raw)
+        return fail(
+          `tyres.ini ${s}.${key} is "${raw}": neither a table in parentheses nor a .lut file the car has`,
+        )
+      }
+      const lines = inline[1]!.split("|").map((p) => p.replace("=", "|"))
+      try {
+        return parseLut(lines.join("\n"), `tyres.ini ${s}.${key}`, warn)
+      } catch (e) {
+        return fail(reason(e))
+      }
+    }
+    const dx = table("DX_CURVE")
+    const dy = table("DY_CURVE")
     return {
       radius: n("RADIUS"),
       width: n("WIDTH"),
@@ -302,6 +327,8 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
       rollingResistance1: n("ROLLING_RESISTANCE_1"),
       frictionLimitAngle: n("FRICTION_LIMIT_ANGLE"),
       angularInertia: n("ANGULAR_INERTIA"),
+      ...(dx ? { dxCurve: dx } : {}),
+      ...(dy ? { dyCurve: dy } : {}),
     }
   }
 
@@ -373,6 +400,19 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
       tires.rear.radius -
       num("suspensions.ini", "REAR", "BASEY")) /
     2
+  const brakes = {
+    maxTorque: num("brakes.ini", "DATA", "MAX_TORQUE"),
+    frontShare: num("brakes.ini", "DATA", "FRONT_SHARE"),
+  }
+  if (!(brakes.maxTorque >= 0)) fail(`brakes.ini has a MAX_TORQUE of ${brakes.maxTorque}`)
+  if (!(brakes.frontShare >= 0 && brakes.frontShare <= 1))
+    fail(`brakes.ini has a FRONT_SHARE of ${brakes.frontShare}; a share runs from 0 to 1`)
+  const absPresent =
+    has("electronics.ini") && str("electronics.ini", "ABS", "PRESENT") !== undefined
+      ? num("electronics.ini", "ABS", "PRESENT")
+      : 0
+  if (absPresent !== 0 && absPresent !== 1)
+    warn(`electronics.ini ABS.PRESENT is ${absPresent}; read as present`)
   return {
     name,
     mass: num("car.ini", "BASIC", "TOTALMASS"),
@@ -401,10 +441,8 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
     gearboxInertia: num("drivetrain.ini", "GEARBOX", "INERTIA"),
     wings,
     tires,
-    brakes: {
-      maxTorque: num("brakes.ini", "DATA", "MAX_TORQUE"),
-      frontShare: num("brakes.ini", "DATA", "FRONT_SHARE"),
-    },
+    brakes,
+    abs: absPresent !== 0,
     warnings,
   }
 }
