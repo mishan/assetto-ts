@@ -37,6 +37,7 @@
     "prepack": "npm run build"
   },
   "dependencies": {
+    "ac-ai-line": "^0.1.0",
     "ac-cardata": "^0.1.2"
   }
 }
