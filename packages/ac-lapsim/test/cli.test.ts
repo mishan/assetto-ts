@@ -1,0 +1,73 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { afterAll, beforeAll, describe, expect, it } from "vitest"
+
+import { main } from "../src/cli.js"
+import { CAR } from "./support/car-files.js"
+import { circle } from "./support/fast-lane.js"
+
+let dir: string
+let carDir: string
+let layout: string
+
+beforeAll(async () => {
+  dir = await mkdtemp(join(process.env.TMPDIR ?? tmpdir(), "ac-lapsim-cli-"))
+  carDir = join(dir, "touring")
+  await mkdir(join(carDir, "data"), { recursive: true })
+  for (const [name, body] of Object.entries(CAR))
+    await writeFile(join(carDir, "data", name), body, "latin1")
+  layout = join(dir, "ring", "oval")
+  await mkdir(join(layout, "ai"), { recursive: true })
+  await writeFile(join(layout, "ai", "fast_lane.ai"), circle(300, "left"))
+})
+afterAll(() => rm(dir, { recursive: true, force: true }))
+
+async function run(...argv: string[]) {
+  let out = ""
+  let err = ""
+  const code = await main(argv, { out: (t) => (out += t), err: (t) => (err += t) })
+  return { code, out, err }
+}
+
+describe("the command line", () => {
+  it("prints the gearing that laps fastest, named by setup.ini section", async () => {
+    const { code, out } = await run("--car", carDir, "--track", layout)
+    expect(code).toBe(0)
+    const result = JSON.parse(out)
+    expect(result).toMatchObject({ car: "touring", track: "oval", values: expect.any(Object) })
+    expect(result.lapTime).toBeLessThanOrEqual(result.baselineLapTime)
+    expect(result.assumptions).toContain(
+      "uncalibrated: power, drag and grip as the car's files state them",
+    )
+  })
+
+  it("applies a calibration, and lists what it couldn't calibrate", async () => {
+    const file = join(dir, "calibration.json")
+    await writeFile(file, JSON.stringify({ power: 1.5, drag: 1, unidentified: ["tow"] }))
+    const plain = JSON.parse((await run("--car", carDir, "--track", layout)).out)
+    const { code, out } = await run("--car", carDir, "--track", layout, "--calibration", file)
+    expect(code).toBe(0)
+    const calibrated = JSON.parse(out)
+    expect(calibrated.lapTime).toBeLessThan(plain.lapTime)
+    expect(calibrated.assumptions).toEqual(
+      expect.arrayContaining(["tow wasn't calibrated", "grip as the car's files state it"]),
+    )
+  })
+
+  it.each([
+    [["--track", "x"], /usage: ac-lapsim/],
+    [["--car", "x", "--track", "y", "--fuel", "lots"], /--fuel needs a number/],
+    [["--car", "x", "--track", "y", "--wing", "3"], /Unknown option '--wing'/],
+  ])("refuses %j as a usage mistake, with exit code 2", async (argv, message) => {
+    const { code, err } = await run(...argv)
+    expect(code).toBe(2)
+    expect(err).toMatch(message)
+  })
+
+  it("exits 1 naming the car when its data can't be read", async () => {
+    const { code, err } = await run("--car", join(dir, "nowhere"), "--track", layout)
+    expect(code).toBe(1)
+    expect(err).toMatch(/^nowhere: no data\.acd/)
+  })
+})
