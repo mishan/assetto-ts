@@ -20,7 +20,7 @@ export interface SearchOptions extends SimOptions {
 
 export interface Found {
   setup: Setup
-  /** setup.ini sections searched, and the index of the choice in each, changed or not. */
+  /** setup.ini sections searched, changed or not: for a ratio, the index of its choice; for a range, its value. */
   values: Record<string, number>
   /** For a car choosing whole gearboxes: which one, by its place in the list. */
   gearSet?: number
@@ -67,15 +67,9 @@ export function optimize(car: Car, track: LapTrack, o: SearchOptions = {}): Foun
       gears: car.gears.sets[best.set]!.ratios,
       final: final.choices[best.final]!.ratio,
     }
-    const { alone, towed } = laps(setup)
     return {
-      setup,
-      values: final.setting ? { [final.setting]: best.final } : {},
+      ...finish(setup, final.setting ? { [final.setting]: best.final } : {}),
       gearSet: best.set,
-      lap: alone,
-      towLap: towed,
-      baseline,
-      assumptions,
     }
   }
 
@@ -162,11 +156,36 @@ export function optimize(car: Car, track: LapTrack, o: SearchOptions = {}): Foun
     if (!changed) break
   }
 
-  const setup = setupOf(current)
-  const { alone, towed } = laps(setup)
   const values: Record<string, number> = {}
   for (const i of searched) values[settings[i]!.setting!] = current[i]!
-  return { setup, values, lap: alone, towLap: towed, baseline, assumptions }
+  return finish(setupOf(current), values)
+
+  /**
+   * The brake balance that laps fastest with the gearing found, from what
+   * the setup offers: it decides only how hard the car can brake, which the
+   * gearing doesn't touch.
+   */
+  function finish(gearing: Setup, values: Record<string, number>): Found {
+    let setup = gearing
+    const range = car.ranges.frontBias
+    if (range) {
+      const own = car.brakes.frontShare * 100
+      const candidates: Candidate<number>[] = []
+      for (let at = range.min; at <= range.max + 1e-9; at += range.step) {
+        const percent = Math.round(at * 1e6) / 1e6
+        candidates.push({
+          at: percent,
+          score: laps({ ...gearing, frontShare: percent / 100 }).score,
+          distance: Math.abs(percent - own),
+        })
+      }
+      const percent = pick(candidates, Math.min(...candidates.map((c) => c.score))).at
+      setup = { ...gearing, frontShare: percent / 100 }
+      values[range.setting] = percent
+    }
+    const { alone, towed } = laps(setup)
+    return { setup, values, lap: alone, towLap: towed, baseline, assumptions }
+  }
 }
 
 /** A gearbox's ratios fall from first to top. */

@@ -42,6 +42,14 @@ export interface RatioSetting {
   snapped: boolean
 }
 
+/** A setup.ini setting chosen from MIN to MAX in steps of STEP. */
+export interface Range {
+  setting: string
+  min: number
+  max: number
+  step: number
+}
+
 export interface GearSet {
   name: string
   ratios: number[]
@@ -101,7 +109,10 @@ export interface Car {
   name: string
   /** `TOTALMASS`: with the driver, without fuel. */
   mass: number
-  fuel: { liters: number; max: number }
+  /** Liters aboard by default and at most; CONSUMPTION, where given, burns rpm x throttle x it / 1000 liters a second. */
+  fuel: { liters: number; max: number; consumption?: number }
+  /** What the setup lets a driver choose of the brake balance (in percent at the front) and the fuel. */
+  ranges: { frontBias?: Range; fuel?: Range }
   /** Share of the weight on the front axle. */
   frontWeight: number
   wheelbase: number
@@ -237,6 +248,23 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
       out.push({ label: line.slice(0, bar).trim(), ratio })
     }
     return out.length > 0 ? out : fail(`${file} has no ratios`)
+  }
+  /** A setting setup.ini offers from MIN to MAX; none when it doesn't, or names a range that runs nowhere. */
+  const range = (section: string): Range | undefined => {
+    if (!ini("setup.ini").parsed.has(section)) return undefined
+    const missing = ["MIN", "MAX", "STEP"].filter((k) => str("setup.ini", section, k) === undefined)
+    if (missing.length) {
+      warn(`setup.ini ${section} has no ${missing.join(" or ")}; left out`)
+      return undefined
+    }
+    const [min, max, step] = ["MIN", "MAX", "STEP"].map((k) => num("setup.ini", section, k)) as [
+      number,
+      number,
+      number,
+    ]
+    if (min <= max && step > 0) return { setting: section, min, max, step }
+    warn(`setup.ini ${section} runs from ${min} to ${max} in steps of ${step}; left out`)
+    return undefined
   }
   const setting = (section: string, own: number): RatioSetting => {
     const file = section ? str("setup.ini", section, "RATIOS") : undefined
@@ -400,6 +428,9 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
       tires.rear.radius -
       num("suspensions.ini", "REAR", "BASEY")) /
     2
+  const consumption = str("car.ini", "FUEL", "CONSUMPTION") && num("car.ini", "FUEL", "CONSUMPTION")
+  if (typeof consumption === "number" && !(consumption >= 0))
+    fail(`car.ini has a FUEL.CONSUMPTION of ${consumption}`)
   const brakes = {
     maxTorque: num("brakes.ini", "DATA", "MAX_TORQUE"),
     frontShare: num("brakes.ini", "DATA", "FRONT_SHARE"),
@@ -416,7 +447,15 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
   return {
     name,
     mass: num("car.ini", "BASIC", "TOTALMASS"),
-    fuel: { liters: num("car.ini", "FUEL", "FUEL"), max: num("car.ini", "FUEL", "MAX_FUEL") },
+    fuel: {
+      liters: num("car.ini", "FUEL", "FUEL"),
+      max: num("car.ini", "FUEL", "MAX_FUEL"),
+      ...(typeof consumption === "number" ? { consumption } : {}),
+    },
+    ranges: {
+      ...(range("FRONT_BIAS") ? { frontBias: range("FRONT_BIAS")! } : {}),
+      ...(range("FUEL") ? { fuel: range("FUEL")! } : {}),
+    },
     frontWeight: num("suspensions.ini", "BASIC", "CG_LOCATION"),
     wheelbase: num("suspensions.ini", "BASIC", "WHEELBASE"),
     cgHeight,
