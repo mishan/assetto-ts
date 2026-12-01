@@ -90,6 +90,8 @@ export interface Tire {
   rollingResistance1: number
   /** Degrees of slip at peak grip. */
   frictionLimitAngle: number
+  /** Of the wheel and tire, kg m^2. */
+  angularInertia: number
 }
 
 export interface Car {
@@ -104,7 +106,9 @@ export interface Car {
   cgHeight: number
   drive: "FWD" | "RWD" | "AWD"
   /** Torque by rpm before any boost, the limiter, idle, and the turbos that boost it. */
-  engine: { torque: Lut; limiter: number; idle: number; turbos: Turbo[] }
+  engine: { torque: Lut; limiter: number; idle: number; turbos: Turbo[]; inertia: number }
+  /** Of the gearbox's turning parts, kg m^2; counted as turning with the engine. */
+  gearboxInertia: number
   gears: Gears
   final: RatioSetting
   shiftUpMs: number
@@ -297,6 +301,7 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
       rollingResistance0: n("ROLLING_RESISTANCE_0"),
       rollingResistance1: n("ROLLING_RESISTANCE_1"),
       frictionLimitAngle: n("FRICTION_LIMIT_ANGLE"),
+      angularInertia: n("ANGULAR_INERTIA"),
     }
   }
 
@@ -387,11 +392,13 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
       ),
       limiter: num("engine.ini", "ENGINE_DATA", "LIMITER"),
       idle: num("engine.ini", "ENGINE_DATA", "MINIMUM"),
+      inertia: num("engine.ini", "ENGINE_DATA", "INERTIA"),
       turbos,
     },
     gears,
     final: setting("FINAL_GEAR_RATIO", num("drivetrain.ini", "GEARS", "FINAL")),
     shiftUpMs: num("drivetrain.ini", "GEARBOX", "CHANGE_UP_TIME"),
+    gearboxInertia: num("drivetrain.ini", "GEARBOX", "INERTIA"),
     wings,
     tires,
     brakes: {

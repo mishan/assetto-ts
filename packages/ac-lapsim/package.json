@@ -19,6 +19,9 @@
     "sim-racing"
   ],
   "type": "module",
+  "bin": {
+    "ac-lapsim": "./dist/bin.js"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",

@@ -6,6 +6,7 @@ import {
   gapsAhead,
   type LapSample,
   matchGearing,
+  place,
   type Sample,
   speedAlong,
   splitLaps,
@@ -108,6 +109,12 @@ describe("laps from a car's samples", () => {
     expect(laps[0]!.offTrack).toBeCloseTo(2, 0)
   })
 
+  it("says how far off the racing line each sample is, positive to the left", () => {
+    // Running 3 m outside a left-hander's line is 3 m to its right.
+    const placed = place(line, drive({ v: 50, seconds: 2, out: 3 }))
+    for (const x of placed) expect(x.lateral).toBeCloseTo(-3, 1)
+  })
+
   it("gives the lap's speed along the track", () => {
     const [lap] = splitLaps(line, drive({ v: 42, seconds: 40 }))
     expect(speedAlong(lap!, [10, 300, 600])).toEqual([42, 42, 42].map((v) => expect.closeTo(v, 6)))
@@ -170,6 +177,15 @@ describe("the gearing a car ran", () => {
     const big = matchGearing(fixedFinal, [on(0.34, 1.02)])
     expect(big.radiusFactor).toBeLessThanOrEqual(1)
     expect(big.matched[0]!.error).toBeGreaterThan(0.01)
+  })
+
+  it("doesn't let a few groups that fit nothing move the tire size the rest agree on", () => {
+    const good = Array.from({ length: 5 }, () => turnsPerMeter(run([3, 1.9, 1.15], 3.6, 0.99)))
+    // Turning 2 to 4% faster than any legal gearing allows, as a slipping clutch would.
+    const bad = [1.02, 1.03, 1.04, 1.02, 1.03, 1.04].map((slip) =>
+      turnsPerMeter(run([3, 1.9, 1.15], 3.6, 0.99).map((x) => ({ ...x, rpm: x.rpm * slip }))),
+    )
+    expect(matchGearing(car, [...good, ...bad]).radiusFactor).toBeCloseTo(0.99, 3)
   })
 
   it("says nothing fits a group with no gear seen, and lets it decide nothing", () => {

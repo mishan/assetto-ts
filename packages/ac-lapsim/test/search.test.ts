@@ -1,0 +1,243 @@
+import { describe, expect, it } from "vitest"
+
+import type { Car, RatioSetting } from "../src/car.js"
+import { pick } from "../src/pick.js"
+import { optimize } from "../src/search.js"
+import { simulate } from "../src/sim.js"
+import type { LapTrack } from "../src/track.js"
+import { car, flat, track } from "./support/car.js"
+
+const setting = (name: string, ratios: number[], own: number): RatioSetting => ({
+  setting: name,
+  choices: ratios.map((ratio) => ({ label: "", ratio })),
+  own,
+  default: ratios.indexOf(own),
+  snapped: false,
+})
+
+/** Three gears and a final to choose from, a heavy-drag body so the right top gear isn't simply the tallest. */
+const box = (o: Partial<Car> = {}) =>
+  car({
+    gears: {
+      kind: "each",
+      gears: [
+        setting("GEAR_1", [3, 2.8], 3),
+        setting("GEAR_2", [2, 1.8], 2),
+        setting("GEAR_3", [1.4, 1.2, 1, 0.9], 1.2),
+      ],
+    },
+    final: setting("FINAL_GEAR_RATIO", [4.5, 4, 3.5], 4),
+    engine: {
+      torque: { x: [0, 10000], y: [200, 200] },
+      limiter: 9000,
+      idle: 0,
+      inertia: 0,
+      turbos: [],
+    },
+    ...o,
+  })
+
+/** Nothing to slow for: the lap is all top gear and top speed. */
+const oval = track(Array.from({ length: 2000 }, () => ({ ...flat, curvature: 1 / 2000 })))
+/** A hairpin and a long straight: every gear has its turn. */
+const hairpinThen = track([
+  ...Array(16).fill({ ...flat, curvature: 1 / 10 }),
+  ...Array(300).fill(flat),
+])
+
+function exhaustive(c: Car, t: LapTrack): number {
+  if (c.gears.kind !== "each") throw new Error("per-gear only")
+  let best = Number.POSITIVE_INFINITY
+  const [g1, g2, g3] = c.gears.gears.map((g) => g.choices.map((x) => x.ratio))
+  for (const a of g1!)
+    for (const b of g2!)
+      for (const d of g3!)
+        for (const f of c.final.choices.map((x) => x.ratio))
+          if (a > b && b > d)
+            best = Math.min(best, simulate(c, { gears: [a, b, d], final: f }, t).time)
+  return best
+}
+
+describe("searching a car's gearing", () => {
+  it.each([
+    ["an oval taken flat out", oval],
+    ["a hairpin and a straight", hairpinThen],
+  ])("finds as fast a lap as trying every legal gearbox, on %s", (_, t) => {
+    const c = box()
+    const found = optimize(c, t)
+    expect(found.lap.time).toBeLessThanOrEqual(exhaustive(c, t) + 0.01)
+    expect(found.lap.time).toBeLessThanOrEqual(found.baseline.time)
+    const [a, b, d] = found.setup.gears
+    expect(a! > b! && b! > d!).toBe(true)
+  })
+
+  it("names each setting it searched by its setup.ini section, with the index of its choice", () => {
+    const found = optimize(box(), hairpinThen)
+    for (const [name, index] of Object.entries(found.values)) {
+      const s = [...(box().gears as { gears: RatioSetting[] }).gears, box().final].find(
+        (x) => x.setting === name,
+      )!
+      expect(found.setup.gears.concat(found.setup.final)).toContain(s.choices[index]!.ratio)
+    }
+  })
+
+  it("leaves a gear the lap never uses where it is, and doesn't name it", () => {
+    const found = optimize(box(), oval)
+    expect(Object.keys(found.values).sort()).toEqual(["FINAL_GEAR_RATIO", "GEAR_3"])
+    expect(found.setup.gears.slice(0, 2)).toEqual([3, 2])
+  })
+
+  it("keeps the car's own choice when another is no faster than a hundredth", () => {
+    // One either side of the car's own, a hair longer and a hair shorter: one is faster, by less than a hundredth.
+    const c = box({ final: setting("FINAL_GEAR_RATIO", [3.99999, 4, 4.00001], 4) })
+    expect(optimize(c, hairpinThen).values.FINAL_GEAR_RATIO).toBe(1)
+  })
+
+  it("never chooses a gearbox whose gears don't fall from first to top", () => {
+    // The fastest top ratio here, 3.5, is only had with a third gear shorter than second.
+    const c = box({
+      gears: {
+        kind: "each",
+        gears: [
+          setting("GEAR_1", [3, 2.8], 3),
+          setting("GEAR_2", [2, 1.8], 2),
+          setting("GEAR_3", [2.5, 1.4, 1.2, 0.9], 1.2),
+        ],
+      },
+      final: setting("FINAL_GEAR_RATIO", [1.4, 4.5, 4, 3.5], 4),
+    })
+    const [a, b, d] = optimize(c, oval).setup.gears
+    expect(a! > b! && b! > d!).toBe(true)
+  })
+
+  it("starts from a gearbox that falls, when the choices nearest the car's own don't", () => {
+    // The car's own third, 2.3, is nearest 2.5: above its second.
+    const c = box({
+      gears: {
+        kind: "each",
+        gears: [
+          setting("GEAR_1", [3, 2.8], 3),
+          setting("GEAR_2", [2, 1.8], 2),
+          { ...setting("GEAR_3", [2.5, 1.4, 1.2, 1], 2.5), own: 2.3, snapped: true },
+        ],
+      },
+    })
+    const found = optimize(c, hairpinThen)
+    const [a, b, d] = found.setup.gears
+    expect(a! > b! && b! > d!).toBe(true)
+    expect(found.assumptions).toContain(
+      "the choices nearest the car's own gearing don't fall gear to gear; started from ones that do",
+    )
+  })
+
+  it("starts from a gearbox that falls even when it means a gear above the car's own", () => {
+    // The car's own first, 2.1, is nearest 1.9, under second's only choice; 2.4 falls.
+    const c = box({
+      gears: {
+        kind: "each",
+        gears: [
+          { ...setting("GEAR_1", [1.9, 2.4], 1.9), own: 2.1, snapped: true },
+          setting("GEAR_2", [2], 2),
+        ],
+      },
+    })
+    expect(optimize(c, hairpinThen).setup.gears).toEqual([2.4, 2])
+  })
+
+  it("refuses a car none of whose gear choices fall from first to top", () => {
+    const c = box({
+      gears: { kind: "each", gears: [setting("GEAR_1", [1.9], 1.9), setting("GEAR_2", [2], 2)] },
+    })
+    expect(() => optimize(c, hairpinThen)).toThrow(/no choice of its gears falls/)
+  })
+
+  it("searches a gear only the lap in a tow reaches, when that lap counts", () => {
+    // Drag so heavy the car alone never pulls past first's limiter; half the drag gone, it does.
+    const heavy = box({
+      gears: {
+        kind: "each",
+        gears: [setting("GEAR_1", [2, 1.9], 2), setting("GEAR_2", [1.2, 1, 0.8], 1)],
+      },
+      final: setting("FINAL_GEAR_RATIO", [4], 4),
+      wings: [{ ...car().wings[0]!, cdGain: 4.5 }],
+    })
+    const alone = optimize(heavy, oval)
+    expect(Object.keys(alone.values)).not.toContain("GEAR_2")
+    const towed = optimize(heavy, oval, {
+      towCurve: { x: [0, 150], y: [0.5, 0] },
+      towGap: 0,
+      towWeight: 1,
+    })
+    expect(Object.keys(towed.values)).toContain("GEAR_2")
+  })
+
+  it("gears taller for a lap in a tow, as less drag lets the car run faster", () => {
+    const top = (o: Parameters<typeof optimize>[2]) => {
+      const { setup } = optimize(box(), oval, o)
+      return setup.gears.at(-1)! * setup.final
+    }
+    const towCurve = { x: [0, 150], y: [0.4, 0] }
+    expect(top({ towCurve, towWeight: 1, towGap: 0 })).toBeLessThan(top({}))
+  })
+
+  it("chooses among whole gearboxes, for a car whose setup offers sets", () => {
+    const c = box({
+      gears: {
+        kind: "sets",
+        sets: [
+          { name: "short", ratios: [3, 2, 1.4] },
+          { name: "long", ratios: [2.8, 1.8, 1] },
+        ],
+        own: [3, 2, 1.4],
+        default: 0,
+        snapped: false,
+      },
+    })
+    const found = optimize(c, oval)
+    const each = (set: number[], f: number) => simulate(c, { gears: set, final: f }, oval).time
+    const best = Math.min(
+      ...[
+        [3, 2, 1.4],
+        [2.8, 1.8, 1],
+      ].flatMap((s) => [4.5, 4, 3.5].map((f) => each(s, f))),
+    )
+    expect(found.lap.time).toBeLessThanOrEqual(best + 0.01)
+    expect(found.gearSet).toBeDefined()
+  })
+
+  it("never chooses a gear set that doesn't fall, however fast, and refuses a car with no other", () => {
+    // The second set's top gear would be the fastest here, but its first is below its second.
+    const sets = (list: number[][]) =>
+      box({
+        gears: {
+          kind: "sets",
+          sets: list.map((ratios, i) => ({ name: `${i}`, ratios })),
+          own: list[0]!,
+          default: 0,
+          snapped: false,
+        },
+      })
+    expect(
+      optimize(
+        sets([
+          [3, 2, 1.4],
+          [2, 3, 0.875],
+        ]),
+        oval,
+      ).gearSet,
+    ).toBe(0)
+    expect(() => optimize(sets([[2, 3, 0.875]]), oval)).toThrow(/none of its gear sets falls/)
+  })
+})
+
+describe("choosing among laps as fast as each other", () => {
+  it("takes the one nearest the car's own within a hundredth of the fastest seen, not of the one in hand", () => {
+    // Each 0.008 s faster than the last: a step at a time, all ties; from the fastest, only the last two.
+    const candidates = [
+      { at: "own", score: 10, distance: 0 },
+      { at: "near", score: 9.992, distance: 1 },
+      { at: "far", score: 9.984, distance: 2 },
+    ]
+    expect(pick(candidates, 9.984).at).toBe("near")
+  })
+})
