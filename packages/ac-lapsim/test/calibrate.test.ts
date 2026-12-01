@@ -3,8 +3,9 @@ import { describe, expect, it } from "vitest"
 import { ALONE_M, calibrate, type Run } from "../src/calibrate.js"
 import { type Car, lut } from "../src/car.js"
 import type { LapSample } from "../src/laps.js"
-import { forces, type Setup, shape } from "../src/sim.js"
+import { forces, ownSetup, type Setup, shape, simulate } from "../src/sim.js"
 import { car, flat, oneGear, track } from "./support/car.js"
+import type { LapTrack } from "../src/track.js"
 
 const G = 9.81
 
@@ -95,7 +96,7 @@ describe("calibrating a car's forces to real laps", () => {
     const k = calibrate(c, straight, three(real))
     expect(found(k)).toEqual(expected)
     expect(k.used.runs).toBe(3)
-    expect(k.unidentified).toEqual(["tow"])
+    expect(k.unidentified).toEqual(["tow", "corner grip"])
   })
 
   it("says how far its acceleration misses, in m/s^2", () => {
@@ -249,7 +250,7 @@ describe("calibrating a car's forces to real laps", () => {
 
   it("says it found no tow when no car ran close behind another", () => {
     const k = calibrate(c, straight, three(real))
-    expect([k.tow, k.unidentified]).toEqual([undefined, ["tow"]])
+    expect([k.tow, k.unidentified]).toEqual([undefined, ["tow", "corner grip"]])
   })
 
   it.each([
@@ -265,6 +266,189 @@ describe("calibrating a car's forces to real laps", () => {
     ],
   ])("refuses a run with %s", (_, spoil, message) => {
     expect(() => calibrate(c, straight, [...three(real), spoil(three(real)[0]!)])).toThrow(message)
+  })
+})
+
+describe("calibrating cornering grip to real apexes", () => {
+  /** Corners of these radii, each between straights long enough to speed up on. */
+  const corners = (radii: number[]) =>
+    track(
+      radii.flatMap((r) => [
+        ...Array(150).fill(flat),
+        ...Array(Math.round((Math.PI * r) / 2 / 2)).fill({ ...flat, curvature: 1 / r }),
+      ]),
+    )
+  /** `laps` laps of the simulated car at 20 samples a second, with no throttle, so only corners count. */
+  const driven = (
+    t: LapTrack,
+    cornerGrip: { x: number[]; y: number[] },
+    laps = 6,
+    hz = 20,
+  ): Run => {
+    const c = car({})
+    const { speed } = simulate(c, ownSetup(c), t, { cornerGrip })
+    // Times each point is passed, then samples on a grid of `hz`, between them.
+    const passed = [0]
+    for (let lap = 0; lap < laps; lap++)
+      for (let i = 0; i < speed.length; i++) {
+        const next = speed[(i + 1) % speed.length]!
+        passed.push(passed.at(-1)! + (2 * t.step) / (speed[i]! + next))
+      }
+    const samples: LapSample[] = []
+    let k = 0
+    for (let time = 0; time < passed.at(-1)!; time += 1 / hz) {
+      while (passed[k + 1]! <= time) k++
+      const w = (time - passed[k]!) / (passed[k + 1]! - passed[k]!)
+      const i = k % speed.length
+      const v = speed[i]! + (speed[(i + 1) % speed.length]! - speed[i]!) * w
+      const s = (i + w) * t.step
+      samples.push({
+        t: time,
+        pos: [0, 0, s],
+        vel: [0, 0, v],
+        rpm: 0,
+        gear: 1,
+        s,
+        speed: v,
+        lateral: 0,
+      })
+    }
+    return { samples, gaps: samples.map(() => Number.POSITIVE_INFINITY) }
+  }
+  const truth = { x: [10, 40], y: [0.7, 1.05] }
+
+  it.each([10, 20, 60])(
+    "finds the share of the tires' grip each speed of corner reaches, from %d samples a second",
+    (hz) => {
+      const t = corners([20, 45, 90, 180])
+      const k = calibrate(car({}), t, [driven(t, truth, 6, hz)])
+      expect(k.used.corners).toBe(4)
+      const { x, y } = k.cornerGrip!
+      for (const [i, v] of x.slice(0, -1).entries()) expect(y[i]).toBeCloseTo(lut(truth, v), 2)
+      // Past the fastest corner, the laps show nothing: the files' grip.
+      expect([x.at(-1)! - x.at(-2)!, y.at(-1)]).toEqual([5, 1])
+      expect(k.unidentified).not.toContain("corner grip")
+    },
+  )
+
+  /** Ten laps round 2000 m at `speed(s, lap)`, `hz` samples a second. */
+  const lapsAt = (
+    curvature: (s: number) => number,
+    speed: (s: number, lap: number) => number,
+    hz = 25,
+  ) => {
+    const t = track(
+      Array.from({ length: 1000 }, (_, i) => ({ ...flat, curvature: curvature(i * 2) })),
+    )
+    const samples: LapSample[] = []
+    let time = 0
+    let next = 0
+    for (let j = 0; j < 10 * 2000; j += 0.25) {
+      const s = j % 2000
+      const v = speed(s, Math.floor(j / 2000))
+      if (time >= next) {
+        samples.push({
+          t: time,
+          pos: [0, 0, s],
+          vel: [0, 0, v],
+          rpm: 0,
+          gear: 1,
+          s,
+          speed: v,
+          lateral: 0,
+        })
+        next += 1 / hz
+      }
+      time += 0.25 / v
+    }
+    return calibrate(car({}), t, [{ samples, gaps: samples.map(() => Number.POSITIVE_INFINITY) }])
+  }
+  /** Ten laps at 50 m/s, slowed by a share `dip` at each meter. */
+  const steady = (curvature: (s: number) => number, dip: (s: number, lap: number) => number) =>
+    lapsAt(curvature, (s, lap) => 50 * (1 - dip(s, lap)))
+  /** A share `depth` taken off around `at` meters, round the 2000 m lap. */
+  const bump = (s: number, at: number, depth: number) => {
+    const d = ((s - at + 3000) % 2000) - 1000
+    return depth * Math.exp(-((d / 20) ** 2))
+  }
+
+  it.each([
+    ["a lift where the line kinks, too slight a slowing", 1 / 800, 0.02],
+    ["a slowing where the line barely turns, as behind traffic", 1 / 5000, 0.1],
+  ])("leaves out %s to be a corner", (_, kink, depth) => {
+    const k = steady(
+      (s) => (s >= 980 && s < 1020 ? kink : 0),
+      (s) => bump(s, 1000, depth),
+    )
+    expect(k.used.corners).toBe(0)
+  })
+
+  it.each([10, 25, 60])(
+    "finds a long corner the car slows for only gently, from %d samples a second",
+    (hz) => {
+      // 300 m radius, 40 m/s at its middle, 2% faster for each (40 m)^2 either side.
+      const k = lapsAt(
+        (s) => (s >= 900 && s < 1100 ? 1 / 300 : 0),
+        (s) => Math.min(50, 40 * (1 + 0.02 * ((s - 1000) / 40) ** 2)),
+        hz,
+      )
+      expect(k.used.corners).toBe(1)
+    },
+  )
+
+  it("counts a corner across the start line once", () => {
+    // Its apex falls 15 m before the line one lap, 15 m after it the next: five each side.
+    const k = steady(
+      (s) => (s < 60 || s > 1940 ? 1 / 300 : 0),
+      (s, lap) => bump(s, lap % 2 ? 15 : 1985, 0.1),
+    )
+    expect(k.used.corners).toBe(1)
+  })
+
+  it("counts esses as a corner a turn, though their apexes fall 20 m apart", () => {
+    // Left then right at 300 m radius, the slowest points 10 m either side of the change.
+    const k = steady(
+      (s) => (s >= 900 && s < 1000 ? 1 / 300 : s >= 1000 && s < 1100 ? -1 / 300 : 0),
+      (s, lap) => bump(s, lap % 2 ? 990 : 1010, 0.1),
+    )
+    expect(k.used.corners).toBe(2)
+  })
+
+  it("reads a corner's grip from its best attempts, not its typical one", () => {
+    // Eleven drivers, each reaching from 80% to all of the grip there is.
+    const t = corners([20, 45, 90, 180])
+    const runs = Array.from({ length: 11 }, (_, d) =>
+      driven(t, { x: truth.x, y: truth.y.map((y) => y * (0.8 + 0.02 * d)) }, 2),
+    )
+    const { x, y } = calibrate(car({}), t, runs).cornerGrip!
+    for (const [i, v] of x.slice(0, -1).entries()) {
+      expect(y[i]! / lut(truth, v)).toBeGreaterThan(0.96)
+      expect(y[i]! / lut(truth, v)).toBeLessThanOrEqual(1 + 1e-6)
+    }
+  })
+
+  it("leaves out a corner the racing line turns far harder than the cars", () => {
+    // Driven on one line, measured against one whose second corner is three times as tight.
+    const t = corners([20, 45, 90, 180])
+    const kinked = {
+      ...t,
+      points: t.points.map((p) => (p.curvature === 1 / 45 ? { ...p, curvature: 3 / 45 } : p)),
+    }
+    const k = calibrate(car({}), kinked, [driven(t, truth)])
+    expect(k.used.corners).toBe(3)
+    expect(Math.max(...k.cornerGrip!.y)).toBeLessThanOrEqual(1.05)
+  })
+
+  it.each([
+    ["too few corners", [20, 90], 6],
+    ["too few laps of each", [20, 45, 90, 180], 4],
+  ])("draws no curve from %s", (_, radii, laps) => {
+    const t = corners(radii)
+    const k = calibrate(car({}), t, [driven(t, truth, laps)])
+    expect([k.cornerGrip, k.unidentified]).toEqual([
+      undefined,
+      expect.arrayContaining(["corner grip"]),
+    ])
   })
 })
 

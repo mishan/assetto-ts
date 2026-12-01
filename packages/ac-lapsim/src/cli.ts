@@ -69,6 +69,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
       ...(calibration?.power === undefined ? {} : { power: calibration.power }),
       ...(calibration?.drag === undefined ? {} : { drag: calibration.drag }),
       ...(calibration?.tow ? { towCurve: calibration.tow } : {}),
+      ...(calibration?.cornerGrip ? { cornerGrip: calibration.cornerGrip } : {}),
       ...(numbers["tow-gap"] === undefined ? {} : { towGap: numbers["tow-gap"] }),
       ...(numbers["tow-weight"] === undefined ? {} : { towWeight: numbers["tow-weight"] }),
       ...(numbers.fuel === undefined ? {} : { fuel: numbers.fuel }),
@@ -78,8 +79,13 @@ export async function main(argv: string[], io: Io): Promise<number> {
     const assumptions = [
       ...found.assumptions,
       ...(calibration ? [] : ["uncalibrated: power, drag and grip as the car's files state them"]),
-      // Calibration fits grip only where corners, not the engine, set the speed; not yet.
-      ...(calibration ? ["grip as the car's files state it"] : []),
+      ...(calibration
+        ? [
+            calibration.cornerGrip
+              ? "braking and traction grip as the car's files state them"
+              : "grip as the car's files state it",
+          ]
+        : []),
       ...(calibration?.unidentified ?? []).map((what) => `${what} wasn't calibrated`),
       ...car.warnings,
     ]
@@ -119,19 +125,26 @@ function checked(read: unknown, file: string): Partial<Calibration> {
       !(typeof c[key] === "number" && Number.isFinite(c[key]) && c[key] > 0)
     )
       throw wrong(`${key} isn't a positive number`)
-  const tow = c.tow as { x?: unknown; y?: unknown } | null | undefined
-  if (tow !== undefined) {
-    if (typeof tow !== "object" || tow === null) throw wrong("tow isn't a curve")
-    const numbers = (v: unknown) =>
-      Array.isArray(v) &&
-      v.length > 0 &&
-      v.every((n) => typeof n === "number" && Number.isFinite(n))
+  const numbers = (v: unknown) =>
+    Array.isArray(v) && v.length > 0 && v.every((n) => typeof n === "number" && Number.isFinite(n))
+  for (const [key, what] of [
+    ["tow", "gaps and shares"],
+    ["cornerGrip", "speeds and grips"],
+  ] as const) {
+    const curve = c[key] as { x?: unknown; y?: unknown } | null | undefined
+    if (curve === undefined) continue
+    if (typeof curve !== "object" || curve === null) throw wrong(`${key} isn't a curve`)
     if (
-      !numbers(tow.x) ||
-      !numbers(tow.y) ||
-      (tow.x as number[]).length !== (tow.y as number[]).length
+      !numbers(curve.x) ||
+      !numbers(curve.y) ||
+      (curve.x as number[]).length !== (curve.y as number[]).length
     )
-      throw wrong("tow isn't two lists of numbers, gaps and shares, of one length")
+      throw wrong(`${key} isn't two lists of numbers, ${what}, of one length`)
+    const xs = curve.x as number[]
+    if (xs.some((x, i) => i > 0 && !(x > xs[i - 1]!)))
+      throw wrong(`${key}'s ${what.split(" ")[0]} don't rise one to the next`)
+    if (key === "cornerGrip" && (curve.y as number[]).some((y) => !(y > 0)))
+      throw wrong("cornerGrip has a grip of none or less")
   }
   return c as Partial<Calibration>
 }
