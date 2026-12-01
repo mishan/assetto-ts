@@ -129,6 +129,8 @@ describe("a lap, against what can be worked out by hand", () => {
     ["banked 31 degrees", (31 * Math.PI) / 180, 1.2],
     // Too slow, this car slides down the banking; its limit is still the top of the speeds that hold.
     ["banked steeper than the tires grip", (31 * Math.PI) / 180, 0.3],
+    // Holding only between 26.3 and 26.9 m/s.
+    ["banked, on next to no grip", (31 * Math.PI) / 180, 0.01],
   ])("takes a %s circle at the speed friction and banking allow, with no aero", (_, bank, mu) => {
     const r = 120
     const t = Math.tan(bank)

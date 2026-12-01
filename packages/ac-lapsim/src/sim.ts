@@ -138,16 +138,18 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
     return cap > 0 ? Math.abs(m * lateral) / cap : Number.POSITIVE_INFINITY
   }
 
-  // The fastest each point can be taken. Down from the cap to the first speed
-  // that holds, then bisected: on banking steeper than the tires' grip, a car
-  // too slow slides down, so holding isn't simply everything below a limit.
+  // The fastest each point can be taken, bisected up from a speed that holds:
+  // on banking, the speed the banking alone turns the car at, which needs no
+  // grip; elsewhere, a crawl. On banking steeper than the tires grip, a car
+  // too slow slides down, so a speed below that one may not hold.
   const corner = points.map((_, i) => {
     if (lateralUse(i, TOP_SPEED_CAP) <= 1) return TOP_SPEED_CAP
-    let hi = TOP_SPEED_CAP
-    while (hi > 0 && lateralUse(i, hi - 1) > 1) hi -= 1
-    if (hi <= 0)
+    const p = geometry[i]!
+    const neutral = p.k * p.sin > 0 ? Math.sqrt((G * p.sin * Math.cos(p.slope)) / (p.k * p.cos)) : 0
+    let lo = Math.min(neutral, TOP_SPEED_CAP)
+    if (lateralUse(i, lo) > 1)
       throw new Error(`no speed holds the car ${points[i]!.s.toFixed(0)} m round the lap`)
-    let lo = hi - 1
+    let hi = TOP_SPEED_CAP
     for (let k = 0; k < 50; k++) {
       const mid = (lo + hi) / 2
       if (lateralUse(i, mid) <= 1) lo = mid

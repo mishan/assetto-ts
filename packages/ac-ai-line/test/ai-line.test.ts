@@ -47,6 +47,25 @@ describe("Track", () => {
     expect(t.project([0, 8, 80]).s).toBeGreaterThan(400)
   })
 
+  it("finds a car beyond the points near the hint, on a dense line", () => {
+    // Points 10 cm apart: 50 m round the curve is 500 points past a hint where it begins.
+    const t = new Track(
+      parseFastLane(
+        fastLane(walk([{ straight: 100 }, { turn: "left", degrees: 360, radius: 30 }], 0.1)),
+      ),
+    )
+    const p = t.pointAt(150)
+    expect(t.project([p.x, p.y, p.z], 1000).s).toBeCloseTo(150, 1)
+  })
+
+  it("takes a hint on a short line of any length", () => {
+    const t = new Track(
+      parseFastLane(fastLane(walk([{ straight: 51 }, { turn: "left", degrees: 360, radius: 8 }]))),
+    )
+    expect(t.points.length % 2).toBe(1)
+    expect(t.project([0, 0, 20], 5).s).toBeCloseTo(20, 0)
+  })
+
   it("says how far past the edge a car is", () => {
     expect(track("left").project([8.5, 0, 100]).offTrack).toBeCloseTo(2.5, 1)
     expect(track("left").project([5, 0, 100]).offTrack).toBe(0)
