@@ -81,11 +81,11 @@ const DIP = 0.05
 /** Within this share of a corner's slowest speed, the car is still at its apex. */
 const NEAR_SLOWEST = 0.02
 /**
- * Apexes this close along the lap, meters, are one corner's: a corner's apex
- * wanders further than this across laps and drivers, so they chain. Esses
- * whose apexes fall this close become one corner.
+ * Curving at least this much, 1/m, the racing line is in a corner: a corner
+ * is a stretch of it turning one way, so an apex anywhere in it, from any
+ * driver, is that corner's, and esses are one corner a turn.
  */
-const SAME_CORNER = 40
+const CURVING = 1 / 2500
 /** Apexes a corner needs before its grip counts. */
 const APEXES = 5
 /**
@@ -164,9 +164,22 @@ export function calibrate(
     return { alone, towed }
   }
 
-  /** The share of the tires' cornering grip the turn at `s` takes at this speed; 0 where it isn't a corner. */
-  function use(s: number, speed: number): number {
-    const p = shape(track.points[((Math.round(s / track.step) % n) + n) % n]!)
+  const corner = corners(track)
+  /**
+   * The share of the tires' cornering grip the turn at `s` takes at this
+   * speed, and which corner it's in; 0 where it isn't a corner. The lesser
+   * of the points either side: between a straight and a corner, the speed is
+   * still the straight's.
+   */
+  function use(s: number, speed: number): { use: number; corner: number } {
+    const below = ((Math.floor(s / track.step) % n) + n) % n
+    const above = (below + 1) % n
+    const [a, b] = [useAt(below, speed), useAt(above, speed)]
+    const at = a <= b ? below : above
+    return corner[at]! < 0 ? { use: 0, corner: -1 } : { use: Math.min(a, b), corner: corner[at]! }
+  }
+  function useAt(point: number, speed: number): number {
+    const p = shape(track.points[((point % n) + n) % n]!)
     const { lateral, normal } = f.need(p, speed)
     if (Math.abs(lateral) < TURNING) return 0
     const [front, rear] = f.loads(speed, normal, 0)
@@ -175,8 +188,8 @@ export function calibrate(
   }
 
   /** Each slowest point of a turn, and the most of the tires' cornering grip the turn took near it. */
-  function apexes(samples: readonly LapSample[]): { s: number; speed: number; use: number }[] {
-    const out: { s: number; speed: number; use: number }[] = []
+  function apexes(samples: readonly LapSample[]): { corner: number; speed: number; use: number }[] {
+    const out: { corner: number; speed: number; use: number }[] = []
     let from = 0
     let to = 0
     for (let i = 0; i < samples.length; i++) {
@@ -221,12 +234,14 @@ export function calibrate(
       }
       if (fastest(first, -1) < x.speed * (1 + DIP) || fastest(last, 1) < x.speed * (1 + DIP))
         continue
-      let most = 0
+      let most = { use: 0, corner: -1 }
       for (let j = first; j <= last; j++) {
         const w = samples[j]!
-        if (Math.abs(w.lateral ?? 0) <= ON_LINE) most = Math.max(most, use(w.s, w.speed))
+        if (Math.abs(w.lateral ?? 0) > ON_LINE) continue
+        const here = use(w.s, w.speed)
+        if (here.use > most.use) most = here
       }
-      if (most > 0) out.push({ s: x.s, speed: x.speed, use: most })
+      if (most.use > 0) out.push({ corner: most.corner, speed: x.speed, use: most.use })
     }
     return out
   }
@@ -288,19 +303,16 @@ export function calibrate(
     tow = { x: [...gapAt, ALONE_M], y: [...share.map((v) => Math.min(1, Math.max(0, v))), 0] }
   else unidentified.push("tow")
 
-  const corners = cornerGrips(
-    runs.flatMap((run) => apexes(run.samples)),
-    track.length,
-  )
+  const graded = cornerGrips(runs.flatMap((run) => apexes(run.samples)))
   const bins = SPEED_BINS.slice(1).flatMap((top, k) => {
-    const inBin = corners.filter((c) => c.speed >= SPEED_BINS[k]! && c.speed < top)
+    const inBin = graded.filter((c) => c.speed >= SPEED_BINS[k]! && c.speed < top)
     return inBin.length
       ? [{ speed: median(inBin.map((c) => c.speed)), grip: median(inBin.map((c) => c.grip)) }]
       : []
   })
   // Faster than any corner the laps slowed for, they show nothing: the files' grip.
   let cornerGrip: Lut | undefined
-  if (corners.length >= CORNERS)
+  if (graded.length >= CORNERS)
     cornerGrip = {
       x: [...bins.map((b) => b.speed), bins.at(-1)!.speed + BEYOND],
       y: [...bins.map((b) => b.grip), 1],
@@ -312,7 +324,7 @@ export function calibrate(
     drag,
     tow,
     cornerGrip,
-    used: { runs: fits.length, alone: alone.length, towed: towed.length, corners: corners.length },
+    used: { runs: fits.length, alone: alone.length, towed: towed.length, corners: graded.length },
     residual,
     unidentified,
   }
@@ -344,19 +356,37 @@ function leastSquares(rows: readonly Row[]): { power: number; drag: number } {
   return { power: (s1y * s22 - s2y * s12) / det, drag: (s1y * s12 - s2y * s11) / det }
 }
 
-/** Apexes grouped by corner, each corner's grip and speed as its best attempts reached them. */
-function cornerGrips(all: readonly { s: number; speed: number; use: number }[], length: number) {
-  const sorted = [...all].sort((a, b) => a.s - b.s)
-  const groups: (typeof sorted)[] = []
-  for (const a of sorted) {
-    const last = groups.at(-1)
-    if (last && a.s - last.at(-1)!.s <= SAME_CORNER) last.push(a)
-    else groups.push([a])
+/**
+ * Each point's corner: stretches of the line curving one way at least
+ * CURVING, numbered from 0, with one across the start line counted once; -1
+ * between them.
+ */
+function corners(track: LapTrack): Int32Array {
+  const n = track.points.length
+  const way = (i: number) => {
+    const k = track.points[i]!.curvature
+    return Math.abs(k) < CURVING ? 0 : Math.sign(k)
   }
-  // A corner across the start line is one corner, not two.
-  const [first, last] = [groups[0], groups.at(-1)]
-  if (first && last && first !== last && first[0]!.s + length - last.at(-1)!.s <= SAME_CORNER)
-    groups[0] = [...groups.pop()!, ...first]
+  const label = new Int32Array(n).fill(-1)
+  let next = 0
+  for (let i = 0; i < n; i++)
+    if (way(i) !== 0) label[i] = i > 0 && way(i - 1) === way(i) ? label[i - 1]! : next++
+  if (way(0) !== 0 && way(n - 1) === way(0)) {
+    const last = label[n - 1]!
+    for (let i = n - 1; i >= 0 && label[i] === last; i--) label[i] = label[0]!
+  }
+  return label
+}
+
+/** Apexes grouped by corner, each corner's grip and speed as its best attempts reached them. */
+function cornerGrips(all: readonly { corner: number; speed: number; use: number }[]) {
+  const by = new Map<number, (typeof all)[number][]>()
+  for (const a of all) {
+    const list = by.get(a.corner) ?? []
+    list.push(a)
+    by.set(a.corner, list)
+  }
+  const groups = [...by.values()]
   return groups
     .filter((g) => g.length >= APEXES)
     .map((g) => ({

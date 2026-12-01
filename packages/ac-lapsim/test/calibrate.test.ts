@@ -287,28 +287,32 @@ describe("calibrating cornering grip to real apexes", () => {
   ): Run => {
     const c = car({})
     const { speed } = simulate(c, ownSetup(c), t, { cornerGrip })
-    const samples: LapSample[] = []
-    let time = 0
-    let next = 0
+    // Times each point is passed, then samples on a grid of `hz`, between them.
+    const passed = [0]
     for (let lap = 0; lap < laps; lap++)
       for (let i = 0; i < speed.length; i++) {
-        const v = speed[i]!
-        if (time >= next) {
-          const s = i * t.step
-          samples.push({
-            t: time,
-            pos: [0, 0, s],
-            vel: [0, 0, v],
-            rpm: 0,
-            gear: 1,
-            s,
-            speed: v,
-            lateral: 0,
-          })
-          next += 1 / hz
-        }
-        time += t.step / v
+        const next = speed[(i + 1) % speed.length]!
+        passed.push(passed.at(-1)! + (2 * t.step) / (speed[i]! + next))
       }
+    const samples: LapSample[] = []
+    let k = 0
+    for (let time = 0; time < passed.at(-1)!; time += 1 / hz) {
+      while (passed[k + 1]! <= time) k++
+      const w = (time - passed[k]!) / (passed[k + 1]! - passed[k]!)
+      const i = k % speed.length
+      const v = speed[i]! + (speed[(i + 1) % speed.length]! - speed[i]!) * w
+      const s = (i + w) * t.step
+      samples.push({
+        t: time,
+        pos: [0, 0, s],
+        vel: [0, 0, v],
+        rpm: 0,
+        gear: 1,
+        s,
+        speed: v,
+        lateral: 0,
+      })
+    }
     return { samples, gaps: samples.map(() => Number.POSITIVE_INFINITY) }
   }
   const truth = { x: [10, 40], y: [0.7, 1.05] }
@@ -327,7 +331,7 @@ describe("calibrating cornering grip to real apexes", () => {
     },
   )
 
-  /** Six laps round 2000 m at `speed(s, lap)`, `hz` samples a second. */
+  /** Ten laps round 2000 m at `speed(s, lap)`, `hz` samples a second. */
   const lapsAt = (
     curvature: (s: number) => number,
     speed: (s: number, lap: number) => number,
@@ -339,7 +343,7 @@ describe("calibrating cornering grip to real apexes", () => {
     const samples: LapSample[] = []
     let time = 0
     let next = 0
-    for (let j = 0; j < 6 * 2000; j += 0.25) {
+    for (let j = 0; j < 10 * 2000; j += 0.25) {
       const s = j % 2000
       const v = speed(s, Math.floor(j / 2000))
       if (time >= next) {
@@ -359,7 +363,7 @@ describe("calibrating cornering grip to real apexes", () => {
     }
     return calibrate(car({}), t, [{ samples, gaps: samples.map(() => Number.POSITIVE_INFINITY) }])
   }
-  /** Six laps at 50 m/s, slowed by a share `dip` at each meter. */
+  /** Ten laps at 50 m/s, slowed by a share `dip` at each meter. */
   const steady = (curvature: (s: number) => number, dip: (s: number, lap: number) => number) =>
     lapsAt(curvature, (s, lap) => 50 * (1 - dip(s, lap)))
   /** A share `depth` taken off around `at` meters, round the 2000 m lap. */
@@ -393,12 +397,21 @@ describe("calibrating cornering grip to real apexes", () => {
   )
 
   it("counts a corner across the start line once", () => {
-    // Its apex falls 15 m before the line one lap, 15 m after it the next: three each side.
+    // Its apex falls 15 m before the line one lap, 15 m after it the next: five each side.
     const k = steady(
       (s) => (s < 60 || s > 1940 ? 1 / 300 : 0),
       (s, lap) => bump(s, lap % 2 ? 15 : 1985, 0.1),
     )
     expect(k.used.corners).toBe(1)
+  })
+
+  it("counts esses as a corner a turn, though their apexes fall 20 m apart", () => {
+    // Left then right at 300 m radius, the slowest points 10 m either side of the change.
+    const k = steady(
+      (s) => (s >= 900 && s < 1000 ? 1 / 300 : s >= 1000 && s < 1100 ? -1 / 300 : 0),
+      (s, lap) => bump(s, lap % 2 ? 990 : 1010, 0.1),
+    )
+    expect(k.used.corners).toBe(2)
   })
 
   it("reads a corner's grip from its best attempts, not its typical one", () => {

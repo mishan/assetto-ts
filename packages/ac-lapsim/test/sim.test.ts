@@ -423,6 +423,32 @@ describe("a lap, against what can be worked out by hand", () => {
     for (const v of speed) expect(v).toBeCloseTo(Math.sqrt(1.2 * G * 23), 1)
   })
 
+  it("finds a corner's band of holding speeds however narrow, at a point of its grip curve", () => {
+    // Half the grip up to 16.4 m/s, all of it from 16.45: on a 23 m radius only the top holds.
+    const c = car({ wings: [] })
+    const speed = lap(c, circle(23), { cornerGrip: { x: [16.4, 16.45], y: [0.5, 1] } }).speed
+    for (const v of speed) expect(v).toBeCloseTo(Math.sqrt(1.2 * G * 23), 1)
+  })
+
+  it("brakes through a long corner with the grip of the speed it's taken at, wherever it slows to", () => {
+    // A 100 m bend taken at 34 m/s, braking within it for a 20 m one. The
+    // curve halves grip below 25 m/s: slowing through it, the bend still
+    // has the grip of the speed it's taken at, not none to brake with.
+    const c = gripLimited({ cgHeight: 0, abs: true })
+    const t = track([
+      ...Array(300).fill(flat),
+      ...Array(100).fill({ ...flat, curvature: 1 / 100 }),
+      ...Array(30).fill({ ...flat, curvature: 1 / 20 }),
+    ])
+    const { speed } = lap(c, t, { cornerGrip: { x: [25, 26], y: [0.5, 1] } })
+    for (let i = 300; i < 399; i++) {
+      const slowing = (speed[i]! ** 2 - speed[i + 1]! ** 2) / (2 * 2)
+      if (speed[i]! < 30 && speed[i + 1]! < speed[i]! - 1e-9)
+        expect(slowing).toBeGreaterThan(0.2 * G)
+    }
+    expect(Math.min(...speed.slice(300, 400))).toBeLessThan(20)
+  })
+
   it("loses time in every upshift and comes down the gears for a slow corner", () => {
     const c = car({ wings: [] })
     const t = hairpinThen(600)
