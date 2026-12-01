@@ -80,7 +80,11 @@ const TURNING = 3
 const DIP = 0.05
 /** Within this share of a corner's slowest speed, the car is still at its apex. */
 const NEAR_SLOWEST = 0.02
-/** Apexes this close along the lap, meters, are one corner's. */
+/**
+ * Apexes this close along the lap, meters, are one corner's: a corner's apex
+ * wanders further than this across laps and drivers, so they chain. Esses
+ * whose apexes fall this close become one corner.
+ */
 const SAME_CORNER = 40
 /** Apexes a corner needs before its grip counts. */
 const APEXES = 5
@@ -182,10 +186,12 @@ export function calibrate(
       // Seen the whole window either side, and slower than none of it.
       if (x.t - samples[from]!.t < APEX_S * 0.9 || samples[to]!.t - x.t < APEX_S * 0.9) continue
       if (!Number.isFinite(x.speed) || x.speed < 5 || Math.abs(x.lateral ?? 0) > ON_LINE) continue
+      // Slower than all of the window, and the first of any as slow: one apex a pass.
       let slowest = true
       for (let j = from; j <= to && slowest; j++) {
         const w = samples[j]!
-        if (w.speed < x.speed || (j > from && w.t - samples[j - 1]!.t > 0.5)) slowest = false
+        if (w.speed < x.speed || (j < i && w.speed === x.speed)) slowest = false
+        if (j > from && w.t - samples[j - 1]!.t > 0.5) slowest = false
       }
       if (!slowest) continue
       // The stretch near the slowest speed. The corner's grip shows where it
@@ -202,21 +208,24 @@ export function calibrate(
       while (near(first - 1, first)) first--
       while (near(last + 1, last)) last++
       // A corner the car slows for and speeds up from, not a lift or a kink in the line.
-      const fastest = (lo: number, hi: number) => {
+      /** The fastest within APEX_S of sample `j` going `way`, seen without a gap. */
+      const fastest = (j: number, way: -1 | 1) => {
         let v = 0
-        for (let j = Math.max(0, lo); j <= Math.min(samples.length - 1, hi); j++)
-          v = Math.max(v, samples[j]!.speed)
+        for (let k = j + way; k >= 0 && k < samples.length; k += way) {
+          const w = samples[k]!
+          if (Math.abs(w.t - samples[j]!.t) > APEX_S) break
+          if (Math.abs(w.t - samples[k - way]!.t) > 0.5) break
+          v = Math.max(v, w.speed)
+        }
         return v
       }
-      const span = Math.round(APEX_S / 0.05)
-      if (
-        fastest(first - span, first - 1) < x.speed * (1 + DIP) ||
-        fastest(last + 1, last + span) < x.speed * (1 + DIP)
-      )
+      if (fastest(first, -1) < x.speed * (1 + DIP) || fastest(last, 1) < x.speed * (1 + DIP))
         continue
       let most = 0
-      for (let j = first; j <= last; j++)
-        most = Math.max(most, use(samples[j]!.s, samples[j]!.speed))
+      for (let j = first; j <= last; j++) {
+        const w = samples[j]!
+        if (Math.abs(w.lateral ?? 0) <= ON_LINE) most = Math.max(most, use(w.s, w.speed))
+      }
       if (most > 0) out.push({ s: x.s, speed: x.speed, use: most })
     }
     return out
@@ -335,7 +344,7 @@ function leastSquares(rows: readonly Row[]): { power: number; drag: number } {
   return { power: (s1y * s22 - s2y * s12) / det, drag: (s1y * s12 - s2y * s11) / det }
 }
 
-/** Apexes grouped by corner, each corner's grip the best attempts reached, at its typical speed. */
+/** Apexes grouped by corner, each corner's grip and speed as its best attempts reached them. */
 function cornerGrips(all: readonly { s: number; speed: number; use: number }[], length: number) {
   const sorted = [...all].sort((a, b) => a.s - b.s)
   const groups: (typeof sorted)[] = []
@@ -351,7 +360,10 @@ function cornerGrips(all: readonly { s: number; speed: number; use: number }[], 
   return groups
     .filter((g) => g.length >= APEXES)
     .map((g) => ({
-      speed: median(g.map((a) => a.speed)),
+      speed: quantile(
+        g.map((a) => a.speed),
+        BEST,
+      ),
       grip: quantile(
         g.map((a) => a.use),
         BEST,

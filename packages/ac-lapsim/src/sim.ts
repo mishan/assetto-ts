@@ -27,6 +27,8 @@ const FUEL_KG_PER_L = 0.75
 /** Fast enough that no car here is limited by it rather than by its engine or drag. */
 const TOP_SPEED_CAP = 150
 /** Enough laps from rest for any car here to settle on the shortest loop. */
+/** Each step down a scan for the highest speed a corner holds, as a share of the last. */
+const SCAN = 0.97
 /** Lateral acceleration, m/s^2, too small to need the tires. */
 const DRIFT = 0.05
 const MAX_LAPS = 2000
@@ -241,6 +243,16 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
     if (lateralUse(i, lo) > 1)
       throw new Error(`no speed holds the car ${points[i]!.s.toFixed(0)} m round the lap`)
     let hi = TOP_SPEED_CAP
+    // Grip calibrated to rise with corner speed can hold a band of speeds
+    // above one that doesn't: the corner's limit is the top of the highest.
+    if (o.cornerGrip)
+      for (let v = TOP_SPEED_CAP * SCAN; v > lo; v *= SCAN) {
+        if (lateralUse(i, v) <= 1) {
+          lo = v
+          break
+        }
+        hi = v
+      }
     for (let k = 0; k < 50; k++) {
       const mid = (lo + hi) / 2
       if (lateralUse(i, mid) <= 1) lo = mid

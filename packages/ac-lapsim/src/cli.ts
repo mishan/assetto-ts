@@ -140,6 +140,11 @@ function checked(read: unknown, file: string): Partial<Calibration> {
       (curve.x as number[]).length !== (curve.y as number[]).length
     )
       throw wrong(`${key} isn't two lists of numbers, ${what}, of one length`)
+    const xs = curve.x as number[]
+    if (xs.some((x, i) => i > 0 && !(x > xs[i - 1]!)))
+      throw wrong(`${key}'s ${what.split(" ")[0]} don't rise one to the next`)
+    if (key === "cornerGrip" && (curve.y as number[]).some((y) => !(y > 0)))
+      throw wrong("cornerGrip has a grip of none or less")
   }
   return c as Partial<Calibration>
 }

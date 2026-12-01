@@ -415,6 +415,14 @@ describe("a lap, against what can be worked out by hand", () => {
     },
   )
 
+  it("takes a corner at the top of the highest band of speeds its calibrated grip holds", () => {
+    // Grip from 0.7 at 14 m/s to all of it at 16: on a 23 m radius, 1.2 g holds
+    // up to 16.4 m/s, but not 14 to 15. The corner's limit is the higher.
+    const c = car({ wings: [] })
+    const speed = lap(c, circle(23), { cornerGrip: { x: [14, 16], y: [0.7, 1] } }).speed
+    for (const v of speed) expect(v).toBeCloseTo(Math.sqrt(1.2 * G * 23), 1)
+  })
+
   it("loses time in every upshift and comes down the gears for a slow corner", () => {
     const c = car({ wings: [] })
     const t = hairpinThen(600)

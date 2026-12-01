@@ -90,6 +90,8 @@ describe("the command line", () => {
     [{ tow: { x: [5, 15], y: [0.2] } }, /tow isn't two lists of numbers/],
     [{ tow: null }, /tow isn't a curve/],
     [{ cornerGrip: { x: [10], y: ["x"] } }, /cornerGrip isn't two lists of numbers/],
+    [{ cornerGrip: { x: [20, 10], y: [1, 1] } }, /cornerGrip's speeds don't rise one to the next/],
+    [{ cornerGrip: { x: [10, 20], y: [1, 0] } }, /cornerGrip has a grip of none or less/],
     [null, /isn't a calibration/],
   ])(
     "exits 1 on a calibration %j that isn't one, naming the file",

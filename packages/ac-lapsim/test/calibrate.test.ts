@@ -279,7 +279,12 @@ describe("calibrating cornering grip to real apexes", () => {
       ]),
     )
   /** `laps` laps of the simulated car at 20 samples a second, with no throttle, so only corners count. */
-  const driven = (t: LapTrack, cornerGrip: { x: number[]; y: number[] }, laps = 6): Run => {
+  const driven = (
+    t: LapTrack,
+    cornerGrip: { x: number[]; y: number[] },
+    laps = 6,
+    hz = 20,
+  ): Run => {
     const c = car({})
     const { speed } = simulate(c, ownSetup(c), t, { cornerGrip })
     const samples: LapSample[] = []
@@ -300,7 +305,7 @@ describe("calibrating cornering grip to real apexes", () => {
             speed: v,
             lateral: 0,
           })
-          next += 0.05
+          next += 1 / hz
         }
         time += t.step / v
       }
@@ -308,45 +313,105 @@ describe("calibrating cornering grip to real apexes", () => {
   }
   const truth = { x: [10, 40], y: [0.7, 1.05] }
 
-  it("finds the share of the tires' grip each speed of corner reaches", () => {
-    const t = corners([20, 45, 90, 180])
-    const k = calibrate(car({}), t, [driven(t, truth)])
-    expect(k.used.corners).toBe(4)
-    const { x, y } = k.cornerGrip!
-    for (const [i, v] of x.slice(0, -1).entries()) expect(y[i]).toBeCloseTo(lut(truth, v), 2)
-    // Past the fastest corner, the laps show nothing: the files' grip.
-    expect([x.at(-1)! - x.at(-2)!, y.at(-1)]).toEqual([5, 1])
-    expect(k.unidentified).not.toContain("corner grip")
-  })
+  it.each([10, 20, 60])(
+    "finds the share of the tires' grip each speed of corner reaches, from %d samples a second",
+    (hz) => {
+      const t = corners([20, 45, 90, 180])
+      const k = calibrate(car({}), t, [driven(t, truth, 6, hz)])
+      expect(k.used.corners).toBe(4)
+      const { x, y } = k.cornerGrip!
+      for (const [i, v] of x.slice(0, -1).entries()) expect(y[i]).toBeCloseTo(lut(truth, v), 2)
+      // Past the fastest corner, the laps show nothing: the files' grip.
+      expect([x.at(-1)! - x.at(-2)!, y.at(-1)]).toEqual([5, 1])
+      expect(k.unidentified).not.toContain("corner grip")
+    },
+  )
 
-  it("leaves out a lift where the line kinks, too slight a slowing to be a corner", () => {
-    // Laps at 50 m/s on a straight with a 1/800 kink, each with a 2% lift through it.
+  /** Six laps round 2000 m at `speed(s, lap)`, `hz` samples a second. */
+  const lapsAt = (
+    curvature: (s: number) => number,
+    speed: (s: number, lap: number) => number,
+    hz = 25,
+  ) => {
     const t = track(
-      Array.from({ length: 1000 }, (_, i) => ({
-        ...flat,
-        curvature: i >= 490 && i < 510 ? 1 / 800 : 0,
-      })),
+      Array.from({ length: 1000 }, (_, i) => ({ ...flat, curvature: curvature(i * 2) })),
     )
     const samples: LapSample[] = []
-    for (let j = 0; j < 6 * 2000; j += 2) {
+    let time = 0
+    let next = 0
+    for (let j = 0; j < 6 * 2000; j += 0.25) {
       const s = j % 2000
-      const v = 50 * (1 - 0.02 * Math.exp(-(((s - 1000) / 20) ** 2)))
-      const time = j / 50
-      samples.push({
-        t: time,
-        pos: [0, 0, s],
-        vel: [0, 0, v],
-        rpm: 0,
-        gear: 1,
-        s,
-        speed: v,
-        lateral: 0,
-      })
+      const v = speed(s, Math.floor(j / 2000))
+      if (time >= next) {
+        samples.push({
+          t: time,
+          pos: [0, 0, s],
+          vel: [0, 0, v],
+          rpm: 0,
+          gear: 1,
+          s,
+          speed: v,
+          lateral: 0,
+        })
+        next += 1 / hz
+      }
+      time += 0.25 / v
     }
-    const k = calibrate(car({}), t, [
-      { samples, gaps: samples.map(() => Number.POSITIVE_INFINITY) },
-    ])
+    return calibrate(car({}), t, [{ samples, gaps: samples.map(() => Number.POSITIVE_INFINITY) }])
+  }
+  /** Six laps at 50 m/s, slowed by a share `dip` at each meter. */
+  const steady = (curvature: (s: number) => number, dip: (s: number, lap: number) => number) =>
+    lapsAt(curvature, (s, lap) => 50 * (1 - dip(s, lap)))
+  /** A share `depth` taken off around `at` meters, round the 2000 m lap. */
+  const bump = (s: number, at: number, depth: number) => {
+    const d = ((s - at + 3000) % 2000) - 1000
+    return depth * Math.exp(-((d / 20) ** 2))
+  }
+
+  it.each([
+    ["a lift where the line kinks, too slight a slowing", 1 / 800, 0.02],
+    ["a slowing where the line barely turns, as behind traffic", 1 / 5000, 0.1],
+  ])("leaves out %s to be a corner", (_, kink, depth) => {
+    const k = steady(
+      (s) => (s >= 980 && s < 1020 ? kink : 0),
+      (s) => bump(s, 1000, depth),
+    )
     expect(k.used.corners).toBe(0)
+  })
+
+  it.each([10, 25, 60])(
+    "finds a long corner the car slows for only gently, from %d samples a second",
+    (hz) => {
+      // 300 m radius, 40 m/s at its middle, 2% faster for each (40 m)^2 either side.
+      const k = lapsAt(
+        (s) => (s >= 900 && s < 1100 ? 1 / 300 : 0),
+        (s) => Math.min(50, 40 * (1 + 0.02 * ((s - 1000) / 40) ** 2)),
+        hz,
+      )
+      expect(k.used.corners).toBe(1)
+    },
+  )
+
+  it("counts a corner across the start line once", () => {
+    // Its apex falls 15 m before the line one lap, 15 m after it the next: three each side.
+    const k = steady(
+      (s) => (s < 60 || s > 1940 ? 1 / 300 : 0),
+      (s, lap) => bump(s, lap % 2 ? 15 : 1985, 0.1),
+    )
+    expect(k.used.corners).toBe(1)
+  })
+
+  it("reads a corner's grip from its best attempts, not its typical one", () => {
+    // Eleven drivers, each reaching from 80% to all of the grip there is.
+    const t = corners([20, 45, 90, 180])
+    const runs = Array.from({ length: 11 }, (_, d) =>
+      driven(t, { x: truth.x, y: truth.y.map((y) => y * (0.8 + 0.02 * d)) }, 2),
+    )
+    const { x, y } = calibrate(car({}), t, runs).cornerGrip!
+    for (const [i, v] of x.slice(0, -1).entries()) {
+      expect(y[i]! / lut(truth, v)).toBeGreaterThan(0.96)
+      expect(y[i]! / lut(truth, v)).toBeLessThanOrEqual(1 + 1e-6)
+    }
   })
 
   it("leaves out a corner the racing line turns far harder than the cars", () => {
