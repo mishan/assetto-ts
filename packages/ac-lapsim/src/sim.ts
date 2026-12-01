@@ -91,7 +91,8 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
       (w.cd ? lut(w.cd, w.angle) : 0) * w.cdGain * (w.cdHeight ? lut(w.cdHeight, height) : 1)
     cla += cl * area
     cda += cd * area
-    claFront += cl * area * Math.min(1, Math.max(0, (w.position[2] - rearZ) / car.wheelbase))
+    // A wing behind the rear axle lifts the front, as one ahead of the front lifts the rear.
+    claFront += (cl * area * (w.position[2] - rearZ)) / car.wheelbase
   }
   const q = (v: number) => 0.5 * AIR_DENSITY * v * v
   const drag = (v: number) => q(v) * cda * dragScale
@@ -137,11 +138,16 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
     return cap > 0 ? Math.abs(m * lateral) / cap : Number.POSITIVE_INFINITY
   }
 
-  // The fastest each point can be taken; bisection, as grip and need both grow with speed.
+  // The fastest each point can be taken. Down from the cap to the first speed
+  // that holds, then bisected: on banking steeper than the tires' grip, a car
+  // too slow slides down, so holding isn't simply everything below a limit.
   const corner = points.map((_, i) => {
     if (lateralUse(i, TOP_SPEED_CAP) <= 1) return TOP_SPEED_CAP
-    let lo = 0
     let hi = TOP_SPEED_CAP
+    while (hi > 0 && lateralUse(i, hi - 1) > 1) hi -= 1
+    if (hi <= 0)
+      throw new Error(`no speed holds the car ${points[i]!.s.toFixed(0)} m round the lap`)
+    let lo = hi - 1
     for (let k = 0; k < 50; k++) {
       const mid = (lo + hi) / 2
       if (lateralUse(i, mid) <= 1) lo = mid
@@ -152,7 +158,9 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
 
   const overall = setup.gears.map((g) => g * setup.final)
   const rpmAt = (v: number, gear: number) => (v / radius) * overall[gear]! * (60 / (2 * Math.PI))
-  const torque = (rpm: number) => {
+  // Below idle the clutch slips and holds the engine there, as pulling away does.
+  const torque = (engineRpm: number) => {
+    const rpm = Math.max(engineRpm, car.engine.idle)
     const boost = car.engine.turbos.reduce(
       (b, t) =>
         b + Math.min(t.wastegate, t.maxBoost * Math.min(1, (rpm / t.referenceRpm) ** t.gamma)),
@@ -251,7 +259,14 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
       (2 * car.brakes.maxTorque * (1 - car.brakes.frontShare)) / car.tires.rear.radius,
       ellipse(2 * mu(car.tires.rear, r, false) * r, use),
     )
-    const most = (front + rear + drag(vi) + rolling(vi) + m * G * Math.sin(geometry[i]!.slope)) / m
+    const most =
+      (front +
+        rear +
+        drag(vi) +
+        rolling(vi) +
+        cornering(m * Math.abs(lateral), use, car) +
+        m * G * Math.sin(geometry[i]!.slope)) /
+      m
     const allowed = Math.sqrt(Math.max(0, vi * vi + 2 * most * ds))
     decel = allowed < speed[i]! ? most : 0
     speed[i] = Math.min(speed[i]!, allowed)

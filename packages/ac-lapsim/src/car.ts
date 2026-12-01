@@ -103,8 +103,8 @@ export interface Car {
   /** Meters above the ground, from the wheels' radius and their offset below it (`BASEY`). */
   cgHeight: number
   drive: "FWD" | "RWD" | "AWD"
-  /** Torque by rpm before any boost, the limiter, and the turbos that boost it. */
-  engine: { torque: Lut; limiter: number; turbos: Turbo[] }
+  /** Torque by rpm before any boost, the limiter, idle, and the turbos that boost it. */
+  engine: { torque: Lut; limiter: number; idle: number; turbos: Turbo[] }
   gears: Gears
   final: RatioSetting
   shiftUpMs: number
@@ -386,6 +386,7 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
         str("engine.ini", "HEADER", "POWER_CURVE") ?? fail("engine.ini names no POWER_CURVE"),
       ),
       limiter: num("engine.ini", "ENGINE_DATA", "LIMITER"),
+      idle: num("engine.ini", "ENGINE_DATA", "MINIMUM"),
       turbos,
     },
     gears,

@@ -4,13 +4,14 @@ import { describe, expect, it } from "vitest"
 import type { Car, RatioSetting } from "../src/car.js"
 import {
   gapsAhead,
+  type LapSample,
   matchGearing,
   type Sample,
   speedAlong,
   splitLaps,
   turnsPerMeter,
 } from "../src/laps.js"
-import { circle } from "./support/fast-lane.js"
+import { circle, walk } from "./support/fast-lane.js"
 
 const R = 100
 const line = new Track(parseFastLane(circle(R, "left")))
@@ -56,6 +57,39 @@ describe("laps from a car's samples", () => {
     const laps = splitLaps(line, [...go, ...back, ...again])
     expect(laps.length).toBeGreaterThan(0)
     for (const l of laps) expect(l.time).toBeCloseTo(lapLength / 20, 1)
+  })
+
+  it("keeps a car on its own stretch where the track runs back alongside itself", () => {
+    // Two straights under 6 m apart joined by hairpins; the car runs the first 3.3 m
+    // off its line, nearer the other straight than its own.
+    const narrow = new Track(
+      parseFastLane(
+        walk([
+          { straight: 600 },
+          { turn: "left", degrees: 180, radius: 3 },
+          { straight: 600 },
+          { turn: "left", degrees: 180, radius: 3 },
+        ]),
+      ),
+    )
+    const samples: Sample[] = Array.from({ length: 6000 }, (_, k) => {
+      const t = k / 20
+      const s = (20 * t) % narrow.length
+      const p = narrow.pointAt(s)
+      return {
+        t,
+        pos: [p.x + (s > 120 && s < 480 ? 3.3 : 0), 0, p.z],
+        vel: [0, 0, 20],
+        rpm: 0,
+        gear: 3,
+      }
+    })
+    const laps = splitLaps(narrow, samples)
+    expect(laps.length).toBeGreaterThan(1)
+    for (const l of laps) {
+      expect(l.time).toBeCloseTo(narrow.length / 20, 1)
+      for (const x of l.samples) expect(x.s).toBeCloseTo(((x.t - l.start) * 20) % narrow.length, 0)
+    }
   })
 
   it("marks both laps either side of a crossing nobody saw as incomplete", () => {
@@ -194,12 +228,28 @@ describe("the gap to the car ahead", () => {
     for (const g of seen(ahead!)) expect(g).toBeCloseTo(lapLength - 50 + 50 * 0.025, 1)
     // While the car ahead goes unseen it could be anywhere, so there's no gap to give.
     const blind = at(50, 0.025).filter((x) => x.t < 20 || x.t > 25)
-    const during = gapsAhead([at(0), blind], lapLength)[0]!.filter((_, i) => {
-      const t = at(0)[i]!.t
+    const mine = at(0)
+    const during = gapsAhead([mine, blind], lapLength)[0]!.filter((_, i) => {
+      const t = mine[i]!.t
       return t > 21 && t < 24
     })
     expect(during.length).toBeGreaterThan(0)
     expect(during.every((g) => g === Number.POSITIVE_INFINITY)).toBe(true)
+    // A sample at the very moment asked for counts, however long before it the car went unseen.
+    const one = at(0)[0]!
+    const sparse: LapSample[] = [
+      { ...one, t: 0, s: 100 },
+      { ...one, t: 10, s: 200 },
+    ]
+    expect(gapsAhead([[{ ...one, t: 10, s: 150 }], sparse], lapLength)[0]).toEqual([50])
+    // Rolling back over the line between samples, it's just behind the line, not halfway round.
+    const rolling: LapSample[] = [
+      { ...one, t: 0, s: 2 },
+      { ...one, t: 0.1, s: lapLength - 2 },
+    ]
+    expect(
+      gapsAhead([[{ ...one, t: 0.05, s: lapLength - 10 }], rolling], lapLength)[0]![0],
+    ).toBeCloseTo(10, 6)
     expect(gapsAhead([at(0)], lapLength)[0]!.every((g) => g === Number.POSITIVE_INFINITY)).toBe(
       true,
     )

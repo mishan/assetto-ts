@@ -58,3 +58,34 @@ export function circle(r: number, turn: "left" | "right", bank = 0, grade = 0): 
   }
   return fastLane(points)
 }
+
+export type Leg = { straight: number } | { turn: "left" | "right"; degrees: number; radius: number }
+
+/**
+ * A line walked leg by leg from the origin heading +z, a point a meter, flat
+ * and upright. Turning left turns toward AC's left of forward (fx, fz), which
+ * is (fz, -fx).
+ */
+export function walk(legs: readonly Leg[]): Buffer {
+  let [x, z, fx, fz] = [0, 0, 0, 1]
+  const points: Pt[] = []
+  for (const leg of legs) {
+    const steps =
+      "straight" in leg ? leg.straight : Math.round((leg.degrees / 180) * Math.PI * leg.radius)
+    const turn =
+      "straight" in leg
+        ? 0
+        : ((leg.turn === "left" ? 1 : -1) * (leg.degrees / 180) * Math.PI) / steps
+    for (let k = 0; k < steps; k++) {
+      points.push({ x, y: 0, z, n: [0, 1, 0] })
+      x += fx
+      z += fz
+      const [lx, lz] = [fz, -fx]
+      ;[fx, fz] = [
+        Math.cos(turn) * fx + Math.sin(turn) * lx,
+        Math.cos(turn) * fz + Math.sin(turn) * lz,
+      ]
+    }
+  }
+  return fastLane(points)
+}

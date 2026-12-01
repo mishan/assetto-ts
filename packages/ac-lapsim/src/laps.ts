@@ -45,8 +45,13 @@ const MAX_GAP_S = 0.5
  * before its first crossing and after its last isn't a lap.
  */
 export function splitLaps(line: Track, samples: readonly Sample[]): RealLap[] {
-  const placed = samples.map((x) => {
-    const p = line.project(x.pos)
+  // Each sample searched for near the last, so where the track passes close
+  // to itself a car stays on its own stretch; after a gap, anywhere.
+  let near: number | undefined
+  const placed = samples.map((x, i) => {
+    const seen = i > 0 && x.t - samples[i - 1]!.t <= MAX_GAP_S
+    const p = line.project(x.pos, seen ? near : undefined)
+    near = p.index
     return { ...x, s: p.s, speed: Math.hypot(...x.vel), off: p.offTrack }
   })
   const laps: RealLap[] = []
@@ -221,10 +226,14 @@ export function gapsAhead(cars: readonly (readonly LapSample[])[], length: numbe
     }
     const a = samples[lo]!
     const b = samples[hi]!
+    if (t === a.t) return a.s
+    if (t === b.t) return b.s
     // Between samples too far apart, the car could have been anywhere.
     if (b.t - a.t > MAX_GAP_S) return undefined
+    // The short way between them, forward or back over the line.
     let ds = b.s - a.s
     if (ds < -length / 2) ds += length
+    if (ds > length / 2) ds -= length
     const w = b.t > a.t ? (t - a.t) / (b.t - a.t) : 0
     return (a.s + ds * w + length) % length
   }

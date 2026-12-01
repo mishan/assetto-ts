@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 
 import { loadTrack, type TrackPoint, trackFromLine } from "../src/track.js"
-import { circle, fastLane, type Pt } from "./support/fast-lane.js"
+import { circle, fastLane, type Pt, walk } from "./support/fast-lane.js"
 
 const away = (points: readonly TrackPoint[], skip: number) =>
   points.filter((_, i) => i >= skip && i < points.length - skip)
@@ -29,6 +29,18 @@ describe("a track from its racing line", () => {
   it.each([0.4, -0.3])("reads a surface leaning %s radians to the left as that bank", (bank) => {
     for (const p of trackFromLine(circle(150, "left", bank)).points)
       expect(p.bank).toBeCloseTo(bank, 3)
+  })
+
+  it("keeps the sign of a hairpin that turns more than half a turn within the smoothing", () => {
+    const t = trackFromLine(
+      walk([{ straight: 100 }, { turn: "left", degrees: 300, radius: 4 }, { straight: 100 }]),
+    )
+    const apex = t.points.find((p) => p.s > 110)!
+    expect(apex.curvature).toBeGreaterThan(0.1)
+  })
+
+  it.each([0, -2, Number.NaN])("refuses a step of %s m", (step) => {
+    expect(() => trackFromLine(circle(100, "left"), step)).toThrow(/can't be laid along a lap/)
   })
 
   it("refuses a lap too short to measure a corner over", () => {

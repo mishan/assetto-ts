@@ -41,6 +41,8 @@ export async function loadTrack(layoutDir: string, step = 2): Promise<LapTrack> 
 }
 
 export function trackFromLine(fastLane: Buffer, step = 2): LapTrack {
+  if (!(step > 0) || !Number.isFinite(step))
+    throw new Error(`a step of ${step} m can't be laid along a lap`)
   const line = new Track(parseFastLane(fastLane))
   if (line.length < 4 * SMOOTH_M)
     throw new Error(`a ${line.length.toFixed(0)} m lap is too short to read`)
@@ -53,13 +55,23 @@ export function trackFromLine(fastLane: Buffer, step = 2): LapTrack {
     const b = at(s + CHORD_M / 2)
     return Math.atan2(b.x - a.x, b.z - a.z)
   }
+  // AC's left of forward (fx, fz) is (fz, -fx): turning left raises atan2(fx, fz).
+  // Summed a couple of meters at a time, each kept within half a turn, so
+  // crossing atan2's seam isn't a full turn and a hairpin turning more than
+  // half a turn within the window keeps its sign.
   const turned = (from: number, to: number) => {
-    // AC's left of forward (fx, fz) is (fz, -fx): turning left raises atan2(fx, fz).
-    // Kept within half a turn, so crossing atan2's seam isn't a full turn.
-    let d = heading(to) - heading(from)
-    while (d > Math.PI) d -= 2 * Math.PI
-    while (d < -Math.PI) d += 2 * Math.PI
-    return d
+    const parts = Math.ceil((to - from) / 2)
+    let total = 0
+    let last = heading(from)
+    for (let j = 1; j <= parts; j++) {
+      const h = heading(from + ((to - from) * j) / parts)
+      let d = h - last
+      while (d > Math.PI) d -= 2 * Math.PI
+      while (d < -Math.PI) d += 2 * Math.PI
+      total += d
+      last = h
+    }
+    return total
   }
   const points: TrackPoint[] = []
   for (let i = 0; i < n; i++) {

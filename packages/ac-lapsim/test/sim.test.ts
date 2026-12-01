@@ -32,7 +32,7 @@ function car(o: Partial<Car> = {}, t: Partial<Tire> = {}): Car {
     wheelbase: 2.5,
     cgHeight: 0.45,
     drive: "RWD",
-    engine: { torque: { x: [0, 10000], y: [200, 200] }, limiter: 20000, turbos: [] },
+    engine: { torque: { x: [0, 10000], y: [200, 200] }, limiter: 20000, idle: 0, turbos: [] },
     gears: {
       kind: "each",
       gears: [3, 2, 1.5, 1.2, 1].map((r) => ({
@@ -116,7 +116,7 @@ describe("a lap, against what can be worked out by hand", () => {
 
   it("stops at the limiter when the gearing is too short for the drag", () => {
     const c = car({
-      engine: { torque: { x: [0, 10000], y: [200, 200] }, limiter: 6000, turbos: [] },
+      engine: { torque: { x: [0, 10000], y: [200, 200] }, limiter: 6000, idle: 0, turbos: [] },
     })
     const v = ((6000 * 2 * Math.PI) / 60) * (0.3 / 4)
     expect(top(c, straight(20000))).toBeCloseTo(v, 0)
@@ -124,15 +124,16 @@ describe("a lap, against what can be worked out by hand", () => {
   })
 
   it.each([
-    ["flat", 0],
-    ["banked 20 degrees", (20 * Math.PI) / 180],
-    ["banked 31 degrees", (31 * Math.PI) / 180],
-  ])("takes a %s circle at the speed friction and banking allow, with no aero", (_, bank) => {
-    const mu = 1.2
+    ["flat", 0, 1.2],
+    ["banked 20 degrees", (20 * Math.PI) / 180, 1.2],
+    ["banked 31 degrees", (31 * Math.PI) / 180, 1.2],
+    // Too slow, this car slides down the banking; its limit is still the top of the speeds that hold.
+    ["banked steeper than the tires grip", (31 * Math.PI) / 180, 0.3],
+  ])("takes a %s circle at the speed friction and banking allow, with no aero", (_, bank, mu) => {
     const r = 120
     const t = Math.tan(bank)
     const v = Math.sqrt((G * r * (mu + t)) / (1 - mu * t))
-    const c = car({ wings: [] }, {})
+    const c = car({ wings: [] }, { dxRef: mu, dyRef: mu })
     const strong = { ...c, engine: { ...c.engine, torque: { x: [0, 10000], y: [2000, 2000] } } }
     for (const s of lap(strong, circle(r, bank)).speed) expect(s).toBeCloseTo(v, 1)
   })
@@ -176,7 +177,7 @@ describe("a lap, against what can be worked out by hand", () => {
     car(
       {
         gears: oneGear,
-        engine: { torque: { x: [0, 1e6], y: [20000, 20000] }, limiter: 1e6, turbos: [] },
+        engine: { torque: { x: [0, 1e6], y: [20000, 20000] }, limiter: 1e6, idle: 0, turbos: [] },
         wings: [],
         ...o,
       },
@@ -194,31 +195,37 @@ describe("a lap, against what can be worked out by hand", () => {
   const hairpinThen = (meters: number) =>
     track([...Array(16).fill({ ...flat, curvature: 1 / 10 }), ...Array(meters / 2).fill(flat)])
 
-  it("pulls out of a corner as hard as the driven tires allow, with load moving back and downforce on the front", () => {
-    // Front drive, 60% on the front, 0.5 m high on a 2.5 m wheelbase, 1.2 grip,
-    // and a wing over the front axle whose lift curve makes 0.6 of its 1 m^2 at its 0.3 m height.
-    const wing: Car["wings"][number] = {
-      name: "FRONT",
-      position: [0, -0.2, 2.5 * 0.4],
-      chord: 1,
-      span: 1,
-      angle: 0,
-      clGain: 1,
-      cdGain: 0,
-      cl: { x: [0], y: [1] },
-      cd: undefined,
-      clHeight: { x: [0, 1], y: [0, 2] },
-      cdHeight: undefined,
-    }
-    const c = gripLimited({ drive: "FWD", frontWeight: 0.6, cgHeight: 0.5, wings: [wing] })
-    const { speed } = lap(c, hairpinThen(400))
-    const seen = accelerations(speed, 2).filter((x) => x.i > 20 && x.i < 100)
-    expect(seen.length).toBeGreaterThan(50)
-    for (const { v, a } of seen) {
-      const front = 1000 * G * 0.6 + 0.5 * 1.2 * v * v * 0.6
-      expect(a / ((1.2 * front) / (1000 * (1 + (1.2 * 0.5) / 2.5)))).toBeCloseTo(1, 2)
-    }
-  })
+  it.each([
+    ["over the front axle, all of it on the front", 2.5 * 0.4, 1],
+    ["behind the rear axle, lifting the front", -1.5 - 0.5, -0.2],
+  ])(
+    "pulls out of a corner as hard as the driven tires allow, with load moving back and a wing %s",
+    (_, z, share) => {
+      // Front drive, 60% on the front, 0.5 m high on a 2.5 m wheelbase, 1.2 grip,
+      // and a wing whose lift curve makes 0.6 of its 1 m^2 at its 0.3 m height.
+      const wing: Car["wings"][number] = {
+        name: "WING",
+        position: [0, -0.2, z],
+        chord: 1,
+        span: 1,
+        angle: 0,
+        clGain: 1,
+        cdGain: 0,
+        cl: { x: [0], y: [1] },
+        cd: undefined,
+        clHeight: { x: [0, 1], y: [0, 2] },
+        cdHeight: undefined,
+      }
+      const c = gripLimited({ drive: "FWD", frontWeight: 0.6, cgHeight: 0.5, wings: [wing] })
+      const { speed } = lap(c, hairpinThen(400))
+      const seen = accelerations(speed, 2).filter((x) => x.i > 20 && x.i < 100)
+      expect(seen.length).toBeGreaterThan(50)
+      for (const { v, a } of seen) {
+        const front = 1000 * G * 0.6 + 0.5 * 1.2 * v * v * 0.6 * share
+        expect(a / ((1.2 * front) / (1000 * (1 + (1.2 * 0.5) / 2.5)))).toBeCloseTo(1, 2)
+      }
+    },
+  )
 
   it("loses longitudinal grip as a tire's load rises", () => {
     const c = gripLimited(
@@ -258,7 +265,7 @@ describe("a lap, against what can be worked out by hand", () => {
     const c = car(
       {
         gears: oneGear,
-        engine: { torque: { x: [0, 1e6], y: [112.5, 112.5] }, limiter: 1e6, turbos: [] },
+        engine: { torque: { x: [0, 1e6], y: [112.5, 112.5] }, limiter: 1e6, idle: 0, turbos: [] },
         wings: [],
       },
       { frictionLimitAngle: 8 },
@@ -332,6 +339,7 @@ describe("a lap, against what can be worked out by hand", () => {
       engine: {
         torque: { x: [0, 10000], y: [200, 200] },
         limiter: 20000,
+        idle: 0,
         turbos: [{ maxBoost: 0.8, wastegate: 0.5, referenceRpm: 1000, gamma: 1 }],
       },
     })
@@ -344,9 +352,60 @@ describe("a lap, against what can be worked out by hand", () => {
     const rpm = ((v / 0.3) * 4 * 60) / (2 * Math.PI)
     const c = car({
       gears: oneGear,
-      engine: { torque: { x: [0, 20000], y: [200, 200] }, limiter: rpm / 0.95, turbos: [] },
+      engine: {
+        torque: { x: [0, 20000], y: [200, 200] },
+        limiter: rpm / 0.95,
+        idle: 0,
+        turbos: [],
+      },
     })
     expect(lap(c, straight(20000)).limiter).toBe(0)
+  })
+
+  it("pulls away on an engine with no torque at standstill, on the clutch, from idle", () => {
+    const c = car({
+      gears: oneGear,
+      engine: {
+        torque: { x: [0, 1000, 20000], y: [0, 200, 200] },
+        limiter: 20000,
+        idle: 1000,
+        turbos: [],
+      },
+    })
+    expect(top(c, straight(20000))).toBeCloseTo(Math.sqrt(2667 / (0.5 * 1.2 * 0.6)), 0)
+  })
+
+  it("counts the tires' slip as drag while braking through a corner", () => {
+    // Light brakes on grippy tires along a 200 m radius into a tight one: the slip in use helps slow the car.
+    const c = car(
+      { wings: [], brakes: { maxTorque: 150, frontShare: 0.5 } },
+      { dxRef: 3, dyRef: 3, frictionLimitAngle: 8 },
+    )
+    const strong = { ...c, engine: { ...c.engine, torque: { x: [0, 20000], y: [2000, 2000] } } }
+    const t = track([
+      ...Array(300).fill({ ...flat, curvature: 1 / 200 }),
+      ...Array(30).fill({ ...flat, curvature: 1 / 20 }),
+    ])
+    const { speed } = lap(strong, t)
+    const slowing = speed.flatMap((v, i) => {
+      const next = speed[i + 1]
+      return next !== undefined && next < v - 1e-9 && i < 299
+        ? [{ v: next, d: (v * v - next * next) / 4 }]
+        : []
+    })
+    expect(slowing.length).toBeGreaterThan(20)
+    for (const { v, d } of slowing.slice(1)) {
+      const lateral = (1000 * v * v) / 200
+      const slip = lateral * Math.sin((lateral / (3 * 1000 * G)) * ((8 * Math.PI) / 180))
+      expect(d / (((2 * 150) / 0.3 + slip) / 1000)).toBeCloseTo(1, 2)
+    }
+  })
+
+  it("refuses a track where no speed holds the car", () => {
+    const steep = track(Array.from({ length: 100 }, () => ({ ...flat, bank: 1 })))
+    expect(() => lap(car({ wings: [] }, { dxRef: 0.3, dyRef: 0.3 }), steep)).toThrow(
+      /no speed holds the car 0 m/,
+    )
   })
 
   it("refuses a setup with no gears", () => {
@@ -388,6 +447,7 @@ function randomCase(seed: number): { c: Car; t: LapTrack } {
           y: [between(80, 200), between(150, 400), between(150, 400), between(100, 300)],
         },
         limiter: between(6500, 9000),
+        idle: 0,
         turbos: [],
       },
       shiftUpMs: between(0, 200),
