@@ -16,6 +16,7 @@ export function tire(o: Partial<Tire> = {}): Tire {
     rollingResistance1: 0,
     frictionLimitAngle: 0,
     angularInertia: 0,
+    rate: 250_000,
     ...o,
   }
 }
@@ -66,6 +67,10 @@ export function car(o: Partial<Car> = {}, t: Partial<Tire> = {}): Car {
       },
     ],
     tires: { front: tire(t), rear: tire(t) },
+    suspension: {
+      front: { track: 1.5, spring: 60_000, arb: 20_000, hubMass: 20 },
+      rear: { track: 1.5, spring: 60_000, arb: 10_000, hubMass: 20 },
+    },
     brakes: { maxTorque: 3000, frontShare: 0.6 },
     abs: false,
     warnings: [],

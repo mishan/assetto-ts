@@ -3,8 +3,9 @@
  * each point as fast as the corner allows, accelerating from the corners as
  * hard as the engine and tires allow, and braking for them as late as the
  * brakes and tires allow. The standard tool for gearing and top-speed
- * questions; it knows nothing of transients, so dampers, springs and balance
- * through a corner are outside it.
+ * questions; it knows nothing of transients, so dampers and how a car turns
+ * in are outside it. Springs and bars count only as they split the load
+ * moved across each axle in a steady turn.
  *
  * Readings of AC's data this assumes, for calibration to confirm or scale:
  * - `power.lut` is torque at the wheels' drive before gearing, with no further loss;
@@ -16,10 +17,14 @@
  * - `MAX_TORQUE` is each wheel's brake torque, times `FRONT_SHARE` at the front and the rest at the rear;
  * - `electronics.ini` `[ABS] PRESENT=1` lets each axle brake to its own grip;
  * - the engine burns rpm x throttle x `CONSUMPTION` / 1000 liters a second, as Kunos' car.ini notes say;
- * - the limiter, cutting in and out, holds the car at its rpm.
+ * - the limiter, cutting in and out, holds the car at its rpm;
+ * - `SPRING_RATE` is a wheel rate, and `HUB_MASS` each wheel's, counted in `TOTALMASS`;
+ * - an anti-roll bar pushes each wheel by its rate times the difference in their travel;
+ * - the roll centers are at the ground;
+ * - `BASEY` places the wheels against the whole car's center of gravity.
  */
 
-import { type Car, type Lut, lut, type Tire } from "./car.js"
+import { type Car, type Lut, lut, type Suspension, type Tire } from "./car.js"
 import type { LapTrack, TrackPoint } from "./track.js"
 
 const G = 9.81
@@ -158,6 +163,56 @@ export function forces(car: Car, setup: Setup, o: SimOptions = {}) {
     if (!(fz > 0)) return 0
     return grip * (table ? lut(table, fz) : ref * (fz / t.fz0) ** (exp - 1))
   }
+
+  // Lateral load transfer, with the roll centers at the ground. The hubs'
+  // mass rolls with the wheels, its moment straight onto the tires; the
+  // body's splits between the axles by their roll stiffness.
+  const { front: sf, rear: sr } = car.suspension
+  const hubs = { front: 2 * sf.hubMass, rear: 2 * sr.hubMass }
+  const sprung = m - hubs.front - hubs.rear
+  const sprungHeight =
+    (m * car.cgHeight - hubs.front * car.tires.front.radius - hubs.rear * car.tires.rear.radius) /
+    sprung
+  /** N m a radian: springs and bar together, in series with the tires. */
+  const stiffness = (s: Suspension, t: Tire) => {
+    const body = (s.spring / 2 + s.arb) * s.track ** 2
+    const tires = (t.rate / 2) * s.track ** 2
+    return (body * tires) / (body + tires)
+  }
+  const kf = stiffness(sf, car.tires.front)
+  const kr = stiffness(sr, car.tires.rear)
+  /**
+   * Load each axle's outside tire gains, and its inside loses, turning at
+   * `lateral` with `front` and `rear` on each tire. An axle whose inside
+   * tire lifts takes no more: the rest of the roll goes to the other.
+   */
+  const transfer = (front: number, rear: number, lateral: number) => {
+    const a = Math.abs(lateral)
+    let f =
+      (sprung * a * sprungHeight * (kf / (kf + kr)) + hubs.front * a * car.tires.front.radius) /
+      sf.track
+    let r =
+      (sprung * a * sprungHeight * (kr / (kf + kr)) + hubs.rear * a * car.tires.rear.radius) /
+      sr.track
+    if (f > front && r <= rear) {
+      r = Math.min(rear, r + ((f - front) * sf.track) / sr.track)
+      f = front
+    } else if (r > rear && f <= front) {
+      f = Math.min(front, f + ((r - rear) * sr.track) / sf.track)
+      r = rear
+    }
+    return { front: Math.min(f, front), rear: Math.min(r, rear) }
+  }
+  /** Each axle's grip, its two tires' together, turning at `lateral` with `front` and `rear` on each tire. */
+  const axleGrip = (front: number, rear: number, lateral: number, sideways: boolean) => {
+    const moved = transfer(front, rear, lateral)
+    const pair = (t: Tire, load: number, d: number) =>
+      mu(t, load + d, sideways) * (load + d) + mu(t, load - d, sideways) * (load - d)
+    return {
+      front: pair(car.tires.front, front, moved.front),
+      rear: pair(car.tires.rear, rear, moved.rear),
+    }
+  }
   /**
    * The share of each axle's cornering grip, at the calibrated grip of a
    * corner taken at `cornerSpeed`, that a lateral acceleration takes. Each
@@ -166,20 +221,29 @@ export function forces(car: Car, setup: Setup, o: SimOptions = {}) {
    */
   const axleUse = (front: number, rear: number, lateral: number, cornerSpeed: number) => {
     const scale = o.cornerGrip ? lut(o.cornerGrip, cornerSpeed) : 1
-    const of = (t: Tire, load: number, share: number) => {
+    const capacity = axleGrip(front, rear, lateral, true)
+    const of = (held: number, share: number) => {
       const need = m * Math.abs(lateral) * share
-      const capacity = 2 * mu(t, load, true) * load * scale
-      return capacity > 0 ? need / capacity : need > 0 ? Number.POSITIVE_INFINITY : 0
+      return held > 0 ? need / (held * scale) : need > 0 ? Number.POSITIVE_INFINITY : 0
     }
     return {
-      front: of(car.tires.front, front, car.frontWeight),
-      rear: of(car.tires.rear, rear, 1 - car.frontWeight),
+      front: of(capacity.front, car.frontWeight),
+      rear: of(capacity.rear, 1 - car.frontWeight),
     }
   }
   /** The most the driven axles can pull, each with what its own share of the turn leaves. */
-  const traction = (f: number, r: number, use: { front: number; rear: number }) =>
-    (car.drive !== "RWD" ? ellipse(2 * mu(car.tires.front, f, false) * f, use.front) : 0) +
-    (car.drive !== "FWD" ? ellipse(2 * mu(car.tires.rear, r, false) * r, use.rear) : 0)
+  const traction = (
+    f: number,
+    r: number,
+    lateral: number,
+    use: { front: number; rear: number },
+  ) => {
+    const capacity = axleGrip(f, r, lateral, false)
+    return (
+      (car.drive !== "RWD" ? ellipse(capacity.front, use.front) : 0) +
+      (car.drive !== "FWD" ? ellipse(capacity.rear, use.rear) : 0)
+    )
+  }
   /** Drag from the tires' slip angle: each axle's lateral force tilted back by the angle the grip in use there needs. */
   const cornering = (lateral: number, use: { front: number; rear: number }) => {
     const tilt = (t: Tire, share: number, u: number) =>
@@ -253,7 +317,9 @@ export function forces(car: Car, setup: Setup, o: SimOptions = {}) {
     rolling,
     loads,
     mu,
+    transfer,
     axleUse,
+    axleGrip,
     traction,
     cornering,
     need,
@@ -275,7 +341,8 @@ const limits = new WeakMap<Car, WeakMap<LapTrack, Map<string, number[]>>>()
 
 export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions = {}): Lap {
   const model = forces(car, setup, o)
-  const { m, overall, rpmAt, force, drag, rolling, loads, mu, axleUse, traction, cornering } = model
+  const { m, overall, rpmAt, force, drag, rolling, loads, axleUse, axleGrip, traction, cornering } =
+    model
   const { points, step: ds } = track
   const n = points.length
   let geometry = shapes.get(track)
@@ -399,7 +466,7 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
     const { lateral, normal } = need(i, v)
     const [f, r] = loads(v, normal, a)
     const use = steadyUse(i, v, normal, lateral)
-    const grip = traction(f, r, use)
+    const grip = traction(f, r, lateral, use)
     const limitSpeed = car.engine.limiter / rpmAt(1, gear)
     const over = v > limitSpeed * (1 + 1e-9)
     const slipping = force(v, gear) > grip
@@ -440,8 +507,9 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
       // Braking harder takes load from the rear: past where it holds its share
       // of the turn the car spins, so no deceleration there is open to it.
       if (use.front > 1 || use.rear > 1) return 0
-      const frontGrip = ellipse(2 * mu(car.tires.front, f, false) * f, use.front)
-      const rearGrip = ellipse(2 * mu(car.tires.rear, r, false) * r, use.rear)
+      const capacity = axleGrip(f, r, lateral, false)
+      const frontGrip = ellipse(capacity.front, use.front)
+      const rearGrip = ellipse(capacity.rear, use.rear)
       // Without ABS the pedal goes only as far as the first axle to lock allows:
       // the bias sets the other's share.
       const pedal = Math.min(1, reach(frontGrip, frontBrake), reach(rearGrip, rearBrake))
@@ -518,7 +586,7 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
     const { lateral, normal } = need(i, v)
     const [f, r] = loads(v, normal, a)
     const use = steadyUse(i, v, normal, lateral)
-    const pull = traction(f, r, use)
+    const pull = traction(f, r, lateral, use)
     const pulling = a > -1e-9
     const onLimiter = pulling && rpm[i]! >= car.engine.limiter * 0.995
     const spinning = a > 1e-9 && force(v, gear) > pull

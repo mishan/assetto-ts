@@ -4,7 +4,9 @@
 export const CAR: Record<string, string> = {
   "car.ini": "[BASIC]\nTOTALMASS=1050\n[FUEL]\nFUEL=30\nMAX_FUEL=60\nCONSUMPTION=0.0031\n",
   "suspensions.ini":
-    "[BASIC]\nWHEELBASE=2.559\nCG_LOCATION=0.582\n[FRONT]\nBASEY=-0.144\n[REAR]\nBASEY=-0.130\n",
+    "[BASIC]\nWHEELBASE=2.559\nCG_LOCATION=0.582\n[ARB]\nFRONT=25000\nREAR=8000\n" +
+    "[FRONT]\nBASEY=-0.144\nTRACK=1.48\nSPRING_RATE=90000\nHUB_MASS=24\n" +
+    "[REAR]\nBASEY=-0.130\nTRACK=1.46\nSPRING_RATE=70000\nHUB_MASS=22\n",
   "engine.ini":
     "[HEADER]\nPOWER_CURVE=power.lut\n[ENGINE_DATA]\nLIMITER=8500\nMINIMUM=900\nINERTIA=0.05\n",
   "power.lut": "0|82\n4000|210 ; a comment\n8500|238\n",
@@ -52,6 +54,6 @@ export const CAR: Record<string, string> = {
 export function tire(section: string, grip: number): string {
   return (
     `[${section}]\nRADIUS=0.325\nWIDTH=0.208\nDX_REF=${grip}\nDY_REF=${grip}\nFZ0=3243\n` +
-    "LS_EXPX=0.7609\nLS_EXPY=0.7441\nROLLING_RESISTANCE_0=7\nROLLING_RESISTANCE_1=0.001063\nFRICTION_LIMIT_ANGLE=7.97\nANGULAR_INERTIA=1.45"
+    "LS_EXPX=0.7609\nLS_EXPY=0.7441\nROLLING_RESISTANCE_0=7\nROLLING_RESISTANCE_1=0.001063\nFRICTION_LIMIT_ANGLE=7.97\nANGULAR_INERTIA=1.45\nRATE=244669"
   )
 }

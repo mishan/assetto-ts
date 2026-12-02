@@ -156,7 +156,7 @@ export function calibrate(
       const [steadyFront, steadyRear] = f.loads(x.speed, normal, 0)
       const use = f.axleUse(steadyFront, steadyRear, lateral, x.speed)
       const [front, rear] = f.loads(x.speed, normal, accel)
-      const grip = f.traction(front, rear, use)
+      const grip = f.traction(front, rear, lateral, use)
       if (x1 > TRACTION * grip) continue
       const mass = f.inertial(turning)
       const y = mass * accel + f.rolling(x.speed) + f.slip(p, x.speed) + f.climb(p)

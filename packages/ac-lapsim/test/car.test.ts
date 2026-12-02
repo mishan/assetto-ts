@@ -150,6 +150,13 @@ describe("a car's data", () => {
     expect([car.engine.inertia, car.gearboxInertia, car.tires.front.angularInertia]).toEqual([
       0.05, 0.014, 1.45,
     ])
+    expect([car.suspension, car.tires.rear.rate]).toEqual([
+      {
+        front: { track: 1.48, spring: 90000, arb: 25000, hubMass: 24 },
+        rear: { track: 1.46, spring: 70000, arb: 8000, hubMass: 22 },
+      },
+      244669,
+    ])
     expect(car.warnings).toEqual([])
   })
 
@@ -413,6 +420,36 @@ describe("a car's data", () => {
       "a brake torque below none",
       { "brakes.ini": CAR["brakes.ini"]!.replace("MAX_TORQUE=2250", "MAX_TORQUE=-5") },
       /brakes\.ini has a MAX_TORQUE of -5/,
+    ],
+    [
+      "a track of none",
+      { "suspensions.ini": CAR["suspensions.ini"]!.replace("TRACK=1.48", "TRACK=0") },
+      /suspensions\.ini has a FRONT\.TRACK of 0/,
+    ],
+    [
+      "a bar below none",
+      { "suspensions.ini": CAR["suspensions.ini"]!.replace("REAR=8000", "REAR=-1") },
+      /suspensions\.ini has a REAR spring, bar or hub mass below none/,
+    ],
+    [
+      "no spring or bar at either end",
+      {
+        "suspensions.ini": CAR["suspensions.ini"]!.replace(
+          /SPRING_RATE=\d+/g,
+          "SPRING_RATE=0",
+        ).replace(/(FRONT|REAR)=\d+\n/g, "$1=0\n"),
+      },
+      /suspensions\.ini has no spring or bar at either end/,
+    ],
+    [
+      "hubs as heavy as the car",
+      { "suspensions.ini": CAR["suspensions.ini"]!.replace("HUB_MASS=24", "HUB_MASS=600") },
+      /car\.ini has a TOTALMASS of 1050, no more than its hubs'/,
+    ],
+    [
+      "a tire with no vertical stiffness",
+      { "tyres.ini": CAR["tyres.ini"]!.replace(/(\[REAR_1\][^[]*)RATE=244669/, "$1RATE=0") },
+      /tyres\.ini has a rear tire with a RATE of 0/,
     ],
     ...["1.7", "(0=2|5000=1", "grip.lut"].map(
       (value) =>
