@@ -17,6 +17,7 @@ export function tire(o: Partial<Tire> = {}): Tire {
     frictionLimitAngle: 0,
     angularInertia: 0,
     rate: 250_000,
+    falloff: 0.9,
     ...o,
   }
 }

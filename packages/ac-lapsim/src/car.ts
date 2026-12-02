@@ -107,6 +107,8 @@ export interface Tire {
   angularInertia: number
   /** The tire's own vertical stiffness, N/m (`RATE`). */
   rate: number
+  /** Share of its peak grip a tire keeps sliding well past it (`FALLOFF_LEVEL`), as a locked wheel does. */
+  falloff: number
   /** Grip by load per tire, N, where the tire gives a table in place of the `*_REF` and `LS_EXP*` curve. */
   dxCurve?: Lut
   dyCurve?: Lut
@@ -150,7 +152,7 @@ export interface Car {
   tires: { front: Tire; rear: Tire }
   suspension: { front: Suspension; rear: Suspension }
   brakes: { maxTorque: number; frontShare: number }
-  /** With ABS each axle brakes to its own grip; without, the first to lock sets the pedal. */
+  /** With ABS each axle brakes to its own grip; without, the driver presses until a tire locks, or past where locking the lighter pays. */
   abs: boolean
   /** What was read one way where the game's reading isn't known. */
   warnings: string[]
@@ -384,6 +386,7 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
       frictionLimitAngle: n("FRICTION_LIMIT_ANGLE"),
       angularInertia: n("ANGULAR_INERTIA"),
       rate: n("RATE"),
+      falloff: n("FALLOFF_LEVEL"),
       ...(dx ? { dxCurve: dx } : {}),
       ...(dy ? { dyCurve: dy } : {}),
     }
@@ -466,8 +469,12 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
   }
   const drive = str("drivetrain.ini", "TRACTION", "TYPE")
   const tires = { front: tire("FRONT"), rear: tire("REAR") }
-  for (const [axle, t] of Object.entries(tires))
+  for (const [axle, t] of Object.entries(tires)) {
     if (!(t.rate > 0)) fail(`tyres.ini has a ${axle} tire with a RATE of ${t.rate}`)
+    // Above 1 a locked wheel would out-brake its own brake, past the solver's bound.
+    if (!(t.falloff > 0 && t.falloff <= 1))
+      fail(`tyres.ini has a ${axle} tire with a FALLOFF_LEVEL of ${t.falloff}`)
+  }
   const axles = { front: suspension("FRONT"), rear: suspension("REAR") }
   // Nothing then holds the body against roll, or nothing rolls.
   if (axles.front.spring + axles.front.arb + axles.rear.spring + axles.rear.arb === 0)

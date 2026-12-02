@@ -16,6 +16,7 @@
  * - rolling resistance per tire is `ROLLING_RESISTANCE_0 + ROLLING_RESISTANCE_1 x v^2` newtons;
  * - `MAX_TORQUE` is each wheel's brake torque, times `FRONT_SHARE` at the front and the rest at the rear;
  * - `electronics.ini` `[ABS] PRESENT=1` lets each axle brake to its own grip;
+ * - without ABS, a locked tire slides at `FALLOFF_LEVEL` of its peak grip;
  * - the engine burns rpm x throttle x `CONSUMPTION` / 1000 liters a second, as Kunos' car.ini notes say;
  * - the limiter, cutting in and out, holds the car at its rpm;
  * - `SPRING_RATE` is a wheel rate, and `HUB_MASS` each wheel's, counted in `TOTALMASS`;
@@ -112,6 +113,76 @@ export function shape(p: TrackPoint): Shape {
 /** What's left of an axle's grip for driving or braking once the corner takes its share. */
 const ellipse = (capacity: number, use: number) =>
   capacity * Math.sqrt(Math.max(0, 1 - Math.min(1, use) ** 2))
+
+/** A tire pair's grip, N, the more loaded tire outside the turn. */
+export interface Pair {
+  outside: number
+  inside: number
+}
+
+/** How an axle's wheels can brake without ABS; see `wheelBraking`. */
+export interface WheelBraking {
+  /** The weaker tire's grip along the road: the most either wheel brakes before it locks. */
+  weaker: number
+  stronger: number
+  /** The most each wheel brakes with both tires turning. */
+  held: number
+  /** The most the stronger wheel brakes with the weaker locked, the stronger turning alone; -1 where it can't. */
+  locked: number
+}
+
+/**
+ * How hard each wheel of an axle can brake without ABS, both braked alike,
+ * with each tire's grip `along` the road and `across` it, and `use` of the
+ * axle's cornering grip taken. Both tires run at one slip angle, so as
+ * braking takes one's grip the other takes over its share of the turn.
+ */
+export function wheelBraking(along: Pair, across: Pair, use: number): WheelBraking {
+  const insideWeaker = along.inside <= along.outside
+  const turn = use * (across.inside + across.outside)
+  const weakAcross = insideWeaker ? across.inside : across.outside
+  const strongAcross = insideWeaker ? across.outside : across.inside
+  const weaker = insideWeaker ? along.inside : along.outside
+  const stronger = insideWeaker ? along.outside : along.inside
+  let held = weaker
+  // Braked by b, the weaker keeps s = sqrt(1 - (b / weaker)^2) of its
+  // cornering grip and the other sqrt(1 - r2 (1 - s^2)). The turn the two
+  // hold rises with s and bends upward, so Newton from equal shares, which
+  // hold it, closes in from above.
+  const r2 = (weaker / stronger) ** 2
+  if (weaker > 0 && strongAcross * Math.sqrt(1 - r2) < turn) {
+    let s = use
+    for (let j = 0; j < 50; j++) {
+      const other = Math.sqrt(1 - r2 + r2 * s * s)
+      const gap = weakAcross * s + strongAcross * other - turn
+      if (gap <= 1e-9 * turn) break
+      s -= gap / (weakAcross + (strongAcross * r2 * s) / other)
+    }
+    held = weaker * Math.sqrt(1 - s * s)
+  }
+  const alone = strongAcross > 0 ? turn / strongAcross : Number.POSITIVE_INFINITY
+  return { weaker, stronger, held, locked: alone <= 1 ? ellipse(stronger, alone) : -1 }
+}
+
+/**
+ * An axle braked by b a wheel, given how its wheels can brake: its brake
+ * force and how many of its wheels still turn with the road, or undefined
+ * where it can't hold its turn. Past the weaker tire's grip, that tire locks
+ * and slides at `falloff` of it, where the other can turn the axle alone. A
+ * wheel at its tire's grip doesn't turn with the road: its brake, not the
+ * tire, slows it.
+ */
+export function braked(w: WheelBraking, falloff: number, b: number) {
+  if (b <= w.held)
+    return {
+      force: 2 * b,
+      // At the limit: both tires at their grip where the turn sets it, else the weaker.
+      turning: b < w.held ? 2 : w.held < w.weaker ? 0 : b < w.stronger ? 1 : 0,
+    }
+  if (b > w.weaker && b <= w.locked)
+    return { force: falloff * w.weaker + b, turning: b < w.locked ? 1 : 0 }
+  return undefined
+}
 
 /** The forces on a car in a setup, shared by a lap and by a calibration against real ones. */
 export function forces(car: Car, setup: Setup, o: SimOptions = {}) {
@@ -230,16 +301,21 @@ export function forces(car: Car, setup: Setup, o: SimOptions = {}) {
     lateral: Number.NaN,
     moved: { front: 0, rear: 0 },
   }
-  /** Each axle's grip, its two tires' together, turning at `lateral` with `front` and `rear` on each tire. */
-  const axleGrip = (front: number, rear: number, lateral: number, sideways: boolean) => {
+  /** Each tire's grip, turning at `lateral` with `front` and `rear` on each tire. */
+  const tireGrip = (front: number, rear: number, lateral: number, sideways: boolean) => {
     if (front !== last.front || rear !== last.rear || lateral !== last.lateral)
       last = { front, rear, lateral, moved: transfer(front, rear, lateral) }
     const { moved } = last
     const hold = sideways ? holds.sideways : holds.along
     return {
-      front: hold.front(front + moved.front) + hold.front(front - moved.front),
-      rear: hold.rear(rear + moved.rear) + hold.rear(rear - moved.rear),
+      front: { outside: hold.front(front + moved.front), inside: hold.front(front - moved.front) },
+      rear: { outside: hold.rear(rear + moved.rear), inside: hold.rear(rear - moved.rear) },
     }
+  }
+  /** Each axle's grip, its two tires' together. */
+  const axleGrip = (front: number, rear: number, lateral: number, sideways: boolean) => {
+    const g = tireGrip(front, rear, lateral, sideways)
+    return { front: g.front.outside + g.front.inside, rear: g.rear.outside + g.rear.inside }
   }
   /**
    * The share of each axle's cornering grip, at the calibrated grip of a
@@ -317,18 +393,19 @@ export function forces(car: Car, setup: Setup, o: SimOptions = {}) {
     return cornering(lateral, axleUse(f, r, lateral, v))
   }
   const climb = (p: Shape) => m * G * Math.sin(p.slope)
-  const axle = (t: Tire) => (2 * t.angularInertia) / t.radius ** 2
+  const wheel = (t: Tire) => t.angularInertia / t.radius ** 2
   /**
-   * The mass a change of speed moves: the car's, the turning of each axle's
-   * wheels that roll with the road, and the engine's and gearbox's through
-   * gearing of `k` radians a meter (0 with the clutch out). An axle whose
-   * tires are at their grip doesn't count: its wheels spin up or lock on the
-   * torque past what the road takes, and so does an engine driving them.
+   * The mass a change of speed moves: the car's, the turning of the wheels
+   * that roll with the road (`turning` counts them on each axle), and the
+   * engine's and gearbox's through gearing of `k` radians a meter (0 with the
+   * clutch out). A wheel whose tire is at its grip doesn't count: it spins up
+   * or locks on the torque past what the road takes, and so does an engine
+   * driving it.
    */
-  const inertial = (k: number, turning = { front: true, rear: true }) =>
+  const inertial = (k: number, turning = { front: 2, rear: 2 }) =>
     m +
-    (turning.front ? axle(car.tires.front) : 0) +
-    (turning.rear ? axle(car.tires.rear) : 0) +
+    wheel(car.tires.front) * turning.front +
+    wheel(car.tires.rear) * turning.rear +
     (car.engine.inertia + car.gearboxInertia) * k * k
   /** The engine's radians a meter in a gear. */
   const gearing = (gear: number) => (rpmAt(1, gear) * 2 * Math.PI) / 60
@@ -348,6 +425,7 @@ export function forces(car: Car, setup: Setup, o: SimOptions = {}) {
     transfer,
     axleUse,
     axleGrip,
+    tireGrip,
     traction,
     cornering,
     need,
@@ -369,8 +447,20 @@ const limits = new WeakMap<Car, WeakMap<LapTrack, Map<string, number[]>>>()
 
 export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions = {}): Lap {
   const model = forces(car, setup, o)
-  const { m, overall, rpmAt, force, drag, rolling, loads, axleUse, axleGrip, traction, cornering } =
-    model
+  const {
+    m,
+    overall,
+    rpmAt,
+    force,
+    drag,
+    rolling,
+    loads,
+    axleUse,
+    axleGrip,
+    tireGrip,
+    traction,
+    cornering,
+  } = model
   const { points, step: ds } = track
   const n = points.length
   let geometry = shapes.get(track)
@@ -505,8 +595,8 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
     a =
       (push - resist) /
       model.inertial(shifting > 0 || spinning ? 0 : model.gearing(gear), {
-        front: !(spinning && car.drive !== "RWD"),
-        rear: !(spinning && car.drive !== "FWD"),
+        front: spinning && car.drive !== "RWD" ? 0 : 2,
+        rear: spinning && car.drive !== "FWD" ? 0 : 2,
       })
     const dt = ds / Math.max(v, 0.1)
     shifting = Math.max(0, shifting - dt)
@@ -521,9 +611,6 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
   const share = setup.frontShare ?? car.brakes.frontShare
   const frontBrake = (2 * car.brakes.maxTorque * share) / car.tires.front.radius
   const rearBrake = (2 * car.brakes.maxTorque * (1 - share)) / car.tires.rear.radius
-  /** How far the pedal can go before an axle's brakes exceed its grip; an axle without brakes never does. */
-  const reach = (grip: number, brake: number) =>
-    brake > 0 ? grip / brake : Number.POSITIVE_INFINITY
   for (let k = 0; k <= 2 * n; k++) {
     const i = (((start - k) % n) + n) % n
     const vi = speed[(i + 1) % n]!
@@ -535,39 +622,56 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
       // Braking harder takes load from the rear: past where it holds its share
       // of the turn the car spins, so no deceleration there is open to it.
       if (use.front > 1 || use.rear > 1) return 0
-      const capacity = axleGrip(f, r, lateral, false)
-      const frontGrip = ellipse(capacity.front, use.front)
-      const rearGrip = ellipse(capacity.rear, use.rear)
-      // Without ABS the pedal goes only as far as the first axle to lock allows:
-      // the bias sets the other's share.
-      const pedal = Math.min(1, reach(frontGrip, frontBrake), reach(rearGrip, rearBrake))
-      const front = car.abs ? Math.min(frontBrake, frontGrip) : pedal * frontBrake
-      const rear = car.abs ? Math.min(rearBrake, rearGrip) : pedal * rearBrake
-      // A wheel held at its grip doesn't slow its own spin through the tire: the brake does.
-      const counted = car.abs
-        ? { front: frontBrake < frontGrip, rear: rearBrake < rearGrip }
-        : {
-            front: pedal === 1 || reach(frontGrip, frontBrake) !== pedal,
-            rear: pedal === 1 || reach(rearGrip, rearBrake) !== pedal,
-          }
-      return (
-        (front +
-          rear +
-          drag(vi) +
-          rolling(vi) +
-          cornering(lateral, use) +
-          m * G * Math.sin(geometry[i]!.slope)) /
-        // Braking, the engine's spinning down isn't counted: its own drag is left out too.
-        model.inertial(0, counted)
-      )
+      const resist =
+        drag(vi) + rolling(vi) + cornering(lateral, use) + m * G * Math.sin(geometry[i]!.slope)
+      // A wheel held at its grip doesn't slow its own spin through the tire:
+      // the brake does. Braking, the engine's spinning down isn't counted: its
+      // own drag is left out too.
+      if (car.abs) {
+        const capacity = axleGrip(f, r, lateral, false)
+        const frontGrip = ellipse(capacity.front, use.front)
+        const rearGrip = ellipse(capacity.rear, use.rear)
+        return (
+          (Math.min(frontBrake, frontGrip) + Math.min(rearBrake, rearGrip) + resist) /
+          model.inertial(0, {
+            front: frontBrake < frontGrip ? 2 : 0,
+            rear: rearBrake < rearGrip ? 2 : 0,
+          })
+        )
+      }
+      // Without, the driver presses as far as gives the most: up to where a
+      // tire reaches its grip, or past where the weaker on an axle locks.
+      const along = tireGrip(f, r, lateral, false)
+      const across = tireGrip(f, r, lateral, true)
+      const fw = wheelBraking(along.front, across.front, use.front)
+      const rw = wheelBraking(along.rear, across.rear, use.rear)
+      const fb = frontBrake / 2
+      const rb = rearBrake / 2
+      let most = Number.NEGATIVE_INFINITY
+      // Each wheel's brake force at a pedal, set exactly where an axle's tire
+      // reaches its grip: a pedal multiplied back can land past it.
+      const at = (fp: number, rp: number) => {
+        if (!(fp >= 0 && fp <= fb && rp >= 0 && rp <= rb)) return
+        const fa = braked(fw, car.tires.front.falloff, fp)
+        const ra = braked(rw, car.tires.rear.falloff, rp)
+        if (!fa || !ra) return
+        const wheels = { front: fa.turning, rear: ra.turning }
+        most = Math.max(most, (fa.force + ra.force + resist) / model.inertial(0, wheels))
+      }
+      at(fb, rb)
+      at(fw.held, (fw.held / fb) * rb)
+      at(fw.locked, (fw.locked / fb) * rb)
+      at((rw.held / rb) * fb, rw.held)
+      at((rw.locked / rb) * fb, rw.locked)
+      return most
     }
     // Skip the solve where even no braking at all leaves the car fast enough:
     // drag, rolling and the climb alone, on the mass that makes them least.
     // It's a lower bound because brake and slip forces are never negative; no
     // test can show a looser one, as any working brake dwarfs the difference.
     const unbraked = drag(vi) + rolling(vi) + m * G * Math.sin(geometry[i]!.slope)
-    const bare = model.inertial(0, { front: false, rear: false })
-    const whole = model.inertial(0, { front: true, rear: true })
+    const bare = model.inertial(0, { front: 0, rear: 0 })
+    const whole = model.inertial(0)
     const least = Math.min(unbraked / bare, unbraked / whole)
     if (speed[i]! <= Math.sqrt(Math.max(0, vi * vi + 2 * least * ds))) continue
     // The deceleration that moves just the load that allows it. Taken from
