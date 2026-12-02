@@ -452,16 +452,22 @@ describe("a car's data", () => {
       { "tyres.ini": CAR["tyres.ini"]!.replace(/(\[REAR_1\][^[]*)RATE=244669/, "$1RATE=0") },
       /tyres\.ini has a rear tire with a RATE of 0/,
     ],
-    [
-      "a tire that keeps no grip sliding",
-      {
-        "tyres.ini": CAR["tyres.ini"]!.replace(
-          /(\[FRONT_1\][^[]*)FALLOFF_LEVEL=0\.85/,
-          "$1FALLOFF_LEVEL=0",
-        ),
-      },
-      /tyres\.ini has a front tire with a FALLOFF_LEVEL of 0/,
-    ],
+    ...[
+      ["no grip", "0"],
+      ["more grip than its peak", "1.2"],
+    ].map(
+      ([what, level]) =>
+        [
+          `a tire that keeps ${what} sliding`,
+          {
+            "tyres.ini": CAR["tyres.ini"]!.replace(
+              /(\[FRONT_1\][^[]*)FALLOFF_LEVEL=0\.85/,
+              `$1FALLOFF_LEVEL=${level}`,
+            ),
+          },
+          new RegExp(`tyres\\.ini has a front tire with a FALLOFF_LEVEL of ${level}`),
+        ] satisfies [string, Record<string, string | undefined>, RegExp],
+    ),
     ...["1.7", "(0=2|5000=1", "grip.lut"].map(
       (value) =>
         [

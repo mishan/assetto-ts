@@ -471,7 +471,9 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
   const tires = { front: tire("FRONT"), rear: tire("REAR") }
   for (const [axle, t] of Object.entries(tires)) {
     if (!(t.rate > 0)) fail(`tyres.ini has a ${axle} tire with a RATE of ${t.rate}`)
-    if (!(t.falloff > 0)) fail(`tyres.ini has a ${axle} tire with a FALLOFF_LEVEL of ${t.falloff}`)
+    // Above 1 a locked wheel would out-brake its own brake, past the solver's bound.
+    if (!(t.falloff > 0 && t.falloff <= 1))
+      fail(`tyres.ini has a ${axle} tire with a FALLOFF_LEVEL of ${t.falloff}`)
   }
   const axles = { front: suspension("FRONT"), rear: suspension("REAR") }
   // Nothing then holds the body against roll, or nothing rolls.
