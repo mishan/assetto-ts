@@ -206,14 +206,39 @@ export function forces(car: Car, setup: Setup, o: SimOptions = {}) {
     }
     return { front: Math.min(f, front), rear: Math.min(r, rear) }
   }
+  /**
+   * A tire's grip force by its load, sideways or along: `mu` x load, with
+   * the curve's constant worked out once, as a lap asks for it most of all.
+   */
+  const holding = (t: Tire, sideways: boolean) => {
+    const [ref, exp, table] = sideways
+      ? [t.dyRef, t.lsExpY, t.dyCurve]
+      : [t.dxRef, t.lsExpX, t.dxCurve]
+    if (table) return (fz: number) => (fz > 0 ? grip * lut(table, fz) * fz : 0)
+    const k = grip * ref * t.fz0 ** (1 - exp)
+    if (exp === 1) return (fz: number) => (fz > 0 ? k * fz : 0)
+    return (fz: number) => (fz > 0 ? k * fz ** exp : 0)
+  }
+  const holds = {
+    sideways: { front: holding(car.tires.front, true), rear: holding(car.tires.rear, true) },
+    along: { front: holding(car.tires.front, false), rear: holding(car.tires.rear, false) },
+  }
+  // The braking solve asks for both ways at once: the load moved is the same.
+  let last = {
+    front: Number.NaN,
+    rear: Number.NaN,
+    lateral: Number.NaN,
+    moved: { front: 0, rear: 0 },
+  }
   /** Each axle's grip, its two tires' together, turning at `lateral` with `front` and `rear` on each tire. */
   const axleGrip = (front: number, rear: number, lateral: number, sideways: boolean) => {
-    const moved = transfer(front, rear, lateral)
-    const pair = (t: Tire, load: number, d: number) =>
-      mu(t, load + d, sideways) * (load + d) + mu(t, load - d, sideways) * (load - d)
+    if (front !== last.front || rear !== last.rear || lateral !== last.lateral)
+      last = { front, rear, lateral, moved: transfer(front, rear, lateral) }
+    const { moved } = last
+    const hold = sideways ? holds.sideways : holds.along
     return {
-      front: pair(car.tires.front, front, moved.front),
-      rear: pair(car.tires.rear, rear, moved.rear),
+      front: hold.front(front + moved.front) + hold.front(front - moved.front),
+      rear: hold.rear(rear + moved.rear) + hold.rear(rear - moved.rear),
     }
   }
   /**
