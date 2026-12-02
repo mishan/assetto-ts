@@ -11,10 +11,9 @@ Server Manager, as separate npm packages:
 | [`ac-kn5`](packages/ac-kn5) | [npm](https://www.npmjs.com/package/ac-kn5) | Reads a car's 3D model (`.kn5`): meshes, materials, textures, where each vertex lands on its texture, which way the car faces, and which meshes its Custom Shaders Patch config hides. |
 | [`ac-dds`](packages/ac-dds) | [npm](https://www.npmjs.com/package/ac-dds) | Writes DDS textures the game reads correctly, with a full mip chain, decodes them to RGBA in Node or a browser, and says why the game would mishandle one: DX10 headers, missing mipmaps, odd sizes. |
 | [`ac-ai-line`](packages/ac-ai-line) | [npm](https://www.npmjs.com/package/ac-ai-line) | Reads a track's AI line (`fast_lane.ai`) and places any position on the lap: distance round, off the line, past the edge, which corner. |
-| [`ac-lapsim`](packages/ac-lapsim) | not yet published | Simulates a lap of a car on a track from the car's own physics data and the track's AI line, calibrated against recorded laps, and searches the setup choices that decide it: gearing, wings, brake balance and fuel. |
 | [`acsm-race-control`](packages/acsm-race-control) | [npm](https://www.npmjs.com/package/acsm-race-control) | Assetto Server Manager's live timing feed: collisions, drivers joining and leaving, and the session, with no UDP plugin needed. |
 
-They were written for two projects, and are used by them:
+They were written for three projects, and are used by them:
 
 - [acsm-champctl](https://github.com/mishan/acsm-champctl) records a league's
   races and stewards their incidents, every race night, with `ac-spectator`,
@@ -23,6 +22,9 @@ They were written for two projects, and are used by them:
 - [liverykit](https://github.com/mishan/liverykit) generates car liveries from
   code. It reads the car with `ac-kn5` and `ac-cardata`, and writes and
   previews its textures with `ac-dds`.
+- [LapSeer](https://github.com/mishan/lapseer) finds the fastest setup for a
+  car on a track. It reads the car with `ac-cardata` and the racing line with
+  `ac-ai-line`, in Node or in a browser.
 
 ## Development
 
