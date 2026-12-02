@@ -8,10 +8,10 @@ import { readFile } from "node:fs/promises"
 import { basename } from "node:path"
 import { parseArgs } from "node:util"
 import type { Calibration } from "./calibrate.js"
-import { type Car, loadCar } from "./car.js"
+import type { Car } from "./car.js"
+import { loadCar, loadTrack } from "./load.js"
 import { optimize, type SearchOptions } from "./search.js"
 import type { Lap } from "./sim.js"
-import { loadTrack } from "./track.js"
 
 const USAGE = `usage: ac-lapsim --car <car folder> --track <track layout folder>
   [--calibration <file.json>] [--tow-gap <m>] [--tow-weight <0-1>] [--fuel <l>] [--ballast <kg>]

@@ -9,9 +9,7 @@
  * setup nobody would question.
  */
 
-import { readdir, readFile, stat } from "node:fs/promises"
-import { basename, join } from "node:path"
-import { parseIni, readAcd } from "ac-cardata"
+import { latin1, parseIni } from "ac-cardata/core"
 
 /** A car whose data can't be simulated, named with the car and the file. */
 export class CarDataError extends Error {
@@ -160,56 +158,7 @@ export interface Car {
   warnings: string[]
 }
 
-/**
- * A car from its `data.acd`, or from `<carDir>/data/` when it has no archive:
- * the game reads the archive when there is one, which is why unpacking a car
- * to edit it means deleting the archive.
- */
-export async function loadCar(carDir: string): Promise<Car> {
-  const name = basename(carDir)
-  const refuse = (message: string, e?: unknown): never => {
-    throw new CarDataError(`${name}: ${message}${e === undefined ? "" : `: ${reason(e)}`}`)
-  }
-  // Only a missing archive means read data/: one that can't be read is still
-  // the one the game would use.
-  const absent = (e: unknown) => (e as NodeJS.ErrnoException).code === "ENOENT"
-  const acd = await readFile(join(carDir, "data.acd")).catch((e) =>
-    absent(e) ? undefined : refuse("data.acd can't be read", e),
-  )
-  if (acd) {
-    let files: Map<string, Buffer> = new Map()
-    try {
-      files = readAcd(acd, name)
-    } catch (e) {
-      refuse("data.acd", e)
-    }
-    // The archive's key is the folder's name; under another name every byte
-    // decodes, wrongly, so check the result reads as an ini at all.
-    const carIni = [...files].find(([n]) => n.toLowerCase() === "car.ini")?.[1]
-    if (!carIni?.toString("latin1").includes("[BASIC]"))
-      refuse(
-        "data.acd has no car.ini, or doesn't open with this folder's name; the folder must be named as the game names the car",
-      )
-    return carFromFiles(name, files)
-  }
-  const dataDir = join(carDir, "data")
-  const names = await readdir(dataDir).catch((e) =>
-    absent(e) ? [] : refuse("data/ can't be read", e),
-  )
-  const files = new Map<string, Buffer>()
-  for (const n of names) {
-    const path = join(dataDir, n)
-    try {
-      if ((await stat(path)).isFile()) files.set(n, await readFile(path))
-    } catch (e) {
-      refuse(`data/${n} can't be read`, e)
-    }
-  }
-  if (files.size === 0) refuse("no data.acd, and no files in data/")
-  return carFromFiles(name, files)
-}
-
-export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): Car {
+export function carFromFiles(name: string, given: ReadonlyMap<string, Uint8Array>): Car {
   const fail = (message: string): never => {
     throw new CarDataError(`${name}: ${message}`)
   }
@@ -220,11 +169,10 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
   // The game runs on Windows, where file names aren't case-sensitive.
   const files = new Map([...given].map(([k, v]) => [k.toLowerCase(), v]))
   const has = (file: string) => files.has(file.toLowerCase())
-  const text = (file: string): string =>
-    files
-      .get(file.toLowerCase())
-      ?.toString("latin1")
-      .replace(/^\xef\xbb\xbf/, "") ?? fail(`${file} is missing`)
+  const text = (file: string): string => {
+    const bytes = files.get(file.toLowerCase())
+    return bytes ? latin1(bytes).replace(/^\xef\xbb\xbf/, "") : fail(`${file} is missing`)
+  }
   const inis = new Map<string, { parsed: Map<string, Map<string, string>>; twice: Set<string> }>()
   const ini = (file: string) => {
     let read = inis.get(file)

@@ -59,18 +59,22 @@ export interface Projection {
   across: number
 }
 
-export function parseFastLane(buf: Buffer): LinePoint[] {
-  const version = buf.readUInt32LE(0)
-  const count = buf.readUInt32LE(4)
+export function parseFastLane(buf: Uint8Array): LinePoint[] {
+  // A Node Buffer can be a window on a larger shared pool.
+  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength)
+  const u32 = (o: number) => view.getUint32(o, true)
+  const f32 = (o: number) => view.getFloat32(o, true)
+  const version = u32(0)
+  const count = u32(4)
   if (version !== 7) throw new Error(`fast_lane.ai version ${version}; only 7 has been measured`)
   const points: LinePoint[] = []
   let o = 16
   for (let i = 0; i < count; i++, o += 20) {
     points.push({
-      x: buf.readFloatLE(o),
-      y: buf.readFloatLE(o + 4),
-      z: buf.readFloatLE(o + 8),
-      s: buf.readFloatLE(o + 12),
+      x: f32(o),
+      y: f32(o + 4),
+      z: f32(o + 8),
+      s: f32(o + 12),
       speed: 0,
       left: 0,
       right: 0,
@@ -78,16 +82,13 @@ export function parseFastLane(buf: Buffer): LinePoint[] {
     })
   }
   // The per-point extras are there in every file measured, but a line reads without them.
-  if (buf.length - o >= 4 + count * 72 && buf.readUInt32LE(o) === count) {
+  if (buf.length - o >= 4 + count * 72 && u32(o) === count) {
     o += 4
     for (const p of points) {
-      p.speed = buf.readFloatLE(o)
-      p.left = buf.readFloatLE(o + 20)
-      p.right = buf.readFloatLE(o + 24)
-      p.normal = unit(
-        [buf.readFloatLE(o + 36), buf.readFloatLE(o + 40), buf.readFloatLE(o + 44)],
-        p.normal,
-      )
+      p.speed = f32(o)
+      p.left = f32(o + 20)
+      p.right = f32(o + 24)
+      p.normal = unit([f32(o + 36), f32(o + 40), f32(o + 44)], p.normal)
       o += 72
     }
   }

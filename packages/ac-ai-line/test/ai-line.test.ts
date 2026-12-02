@@ -132,3 +132,12 @@ describe("Track", () => {
     expect(() => parseFastLane(buf)).toThrow(/version 8/)
   })
 })
+
+it("reads a line handed as a window at an odd offset into larger memory, as Node's pooled Buffers are", () => {
+  const whole = fastLane(loop("left"))
+  const memory = new Uint8Array(whole.length + 7)
+  memory.set(whole, 3)
+  const points = parseFastLane(memory.subarray(3, 3 + whole.length))
+  expect(points.length).toBeGreaterThan(0)
+  expect(points).toEqual(parseFastLane(whole))
+})

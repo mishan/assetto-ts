@@ -6,8 +6,6 @@
  * it and aren't used.
  */
 
-import { readFile } from "node:fs/promises"
-import { join } from "node:path"
 import { parseFastLane, Track } from "ac-ai-line"
 
 export interface TrackPoint {
@@ -36,15 +34,7 @@ const MAX_POINTS = 10_000_000
 /** Curvature and grade are measured across this much line, so a kink isn't a corner. */
 const SMOOTH_M = 30
 
-export async function loadTrack(layoutDir: string, step = 2): Promise<LapTrack> {
-  const file = join(layoutDir, "ai", "fast_lane.ai")
-  const buf = await readFile(file).catch((e: Error) => {
-    throw new Error(`${file} can't be read: ${e.message}`)
-  })
-  return trackFromLine(buf, step)
-}
-
-export function trackFromLine(fastLane: Buffer, step = 2): LapTrack {
+export function trackFromLine(fastLane: Uint8Array, step = 2): LapTrack {
   if (!(step > 0) || !Number.isFinite(step))
     throw new Error(`a step of ${step} m can't be laid along a lap`)
   const line = new Track(parseFastLane(fastLane))

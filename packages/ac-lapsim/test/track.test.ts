@@ -3,7 +3,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 
-import { loadTrack, type TrackPoint, trackFromLine } from "../src/track.js"
+import { loadTrack } from "../src/load.js"
+import { type TrackPoint, trackFromLine } from "../src/track.js"
 import { circle, fastLane, type Pt, walk } from "./support/fast-lane.js"
 
 const away = (points: readonly TrackPoint[], skip: number) =>

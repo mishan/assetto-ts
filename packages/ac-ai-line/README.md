@@ -19,6 +19,8 @@ p.offTrack // meters past the edge, 0 when on track
 track.where(p.s) // "T3, 40 m before the apex"
 ```
 
+- **Anywhere:** `parseFastLane` takes any `Uint8Array`, a Node `Buffer` or
+  bytes in a browser, and nothing here uses Node APIs.
 - **Points:** each has its position, distance along the line, the AI's target
   speed, and the distance to the track edge on either side.
 - **Projecting:** pass the previous result's `index` as `near` when following

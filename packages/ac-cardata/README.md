@@ -25,5 +25,10 @@ parseIni(ini!.toString("latin1")).get("BASIC")?.get("TOTALMASS")
 - **Wheels:** from `suspensions.ini`, relative to the car's position as the
   game reports it, which is its centre of gravity.
 
+- **In a browser:** `ac-cardata/core` has the same readers with no Node APIs.
+  Its `readAcd(bytes, folder)` takes any `Uint8Array` and returns
+  `Uint8Array`s; `latin1(bytes)` reads them as text, as Node's `"latin1"`
+  does.
+
 Checked against all 245 archives on one install, and the eyes against where
 the steering wheel puts them on two cars' models.

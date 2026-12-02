@@ -4,7 +4,8 @@ import { join } from "node:path"
 import { acdKey } from "ac-cardata"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 
-import { type Car, CarDataError, carFromFiles, loadCar, lut, parseLut } from "../src/car.js"
+import { type Car, CarDataError, carFromFiles, lut, parseLut } from "../src/car.js"
+import { loadCar } from "../src/load.js"
 import { CAR, tire } from "./support/car-files.js"
 
 const files = (over: Record<string, string | undefined> = {}): Map<string, Buffer> =>
