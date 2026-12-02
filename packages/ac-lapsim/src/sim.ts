@@ -69,6 +69,12 @@ export interface Lap {
   limiter: number
   /** Per track point: the throttle, 0 to 1. */
   gas: number[]
+  /** Per track point: speeding up flat out, as hard as the engine or the driven tires allow, off the limiter. */
+  pulling: boolean[]
+  /** Per track point: the most the driven tires can pull, newtons. */
+  traction: number[]
+  /** Per track point: the speed held to a limit, a corner's, the brakes' or the limiter's, past which more speed earlier doesn't carry. */
+  held: boolean[]
   /** Liters the lap burns, where the car gives its consumption. */
   fuel?: number
 }
@@ -204,6 +210,7 @@ export function forces(car: Car, setup: Setup, o: SimOptions = {}) {
   const gearing = (gear: number) => (rpmAt(1, gear) * 2 * Math.PI) / 60
   return {
     m,
+    radius,
     inertial,
     gearing,
     overall,
@@ -221,12 +228,27 @@ export function forces(car: Car, setup: Setup, o: SimOptions = {}) {
   }
 }
 
+/** Each track's shapes, as forces take them. */
+const shapes = new WeakMap<LapTrack, Shape[]>()
+/**
+ * Each point's corner limit by car and track, for the inputs it depends on:
+ * mass, aero and grip. A search runs thousands of laps that differ only in
+ * gearing or brake balance, and bisecting every point's limit again was most
+ * of each lap's cost. A Car or LapTrack is never changed once made, so the
+ * objects themselves key it.
+ */
+const limits = new WeakMap<Car, WeakMap<LapTrack, Map<string, number[]>>>()
+
 export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions = {}): Lap {
   const model = forces(car, setup, o)
   const { m, overall, rpmAt, force, drag, rolling, loads, mu, lateralCapacity } = model
   const { points, step: ds } = track
   const n = points.length
-  const geometry = points.map(shape)
+  let geometry = shapes.get(track)
+  if (!geometry) {
+    geometry = points.map(shape)
+    shapes.set(track, geometry)
+  }
   const need = (i: number, v: number) => model.need(geometry[i]!, v)
   /** Share of the tires' lateral grip in use at v, at zero longitudinal acceleration. */
   const lateralUse = (i: number, v: number) => {
@@ -249,33 +271,41 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
     scan.push(...o.cornerGrip.x.filter((x) => x > 0 && x < TOP_SPEED_CAP))
     scan.sort((a, b) => b - a)
   }
-  const corner = points.map((_, i) => {
-    if (lateralUse(i, TOP_SPEED_CAP) <= 1) return TOP_SPEED_CAP
-    const p = geometry[i]!
-    const still = (G * p.sin * Math.cos(p.slope)) / (p.k * p.cos - p.vertical * p.sin)
-    const neutral = p.k * p.sin > 0 && still > 0 && Number.isFinite(still) ? Math.sqrt(still) : 0
-    let lo = Math.min(neutral, TOP_SPEED_CAP)
-    if (lateralUse(i, lo) > 1)
-      throw new Error(`no speed holds the car ${points[i]!.s.toFixed(0)} m round the lap`)
-    let hi = TOP_SPEED_CAP
-    // Grip calibrated to rise with corner speed can hold a band of speeds
-    // above one that doesn't: the corner's limit is the top of the highest.
-    // A band's edges lie on the curve's points or between steps of the scan.
-    if (o.cornerGrip)
-      for (const v of scan.filter((v) => v > lo)) {
-        if (lateralUse(i, v) <= 1) {
-          lo = v
-          break
+  const byTrack = limits.get(car) ?? new WeakMap<LapTrack, Map<string, number[]>>()
+  limits.set(car, byTrack)
+  const byInputs = byTrack.get(track) ?? new Map<string, number[]>()
+  byTrack.set(track, byInputs)
+  const inputs = JSON.stringify([o.fuel, o.ballast, o.grip, o.cornerGrip, setup.wingAngles])
+  const corner =
+    byInputs.get(inputs) ??
+    points.map((_, i) => {
+      if (lateralUse(i, TOP_SPEED_CAP) <= 1) return TOP_SPEED_CAP
+      const p = geometry[i]!
+      const still = (G * p.sin * Math.cos(p.slope)) / (p.k * p.cos - p.vertical * p.sin)
+      const neutral = p.k * p.sin > 0 && still > 0 && Number.isFinite(still) ? Math.sqrt(still) : 0
+      let lo = Math.min(neutral, TOP_SPEED_CAP)
+      if (lateralUse(i, lo) > 1)
+        throw new Error(`no speed holds the car ${points[i]!.s.toFixed(0)} m round the lap`)
+      let hi = TOP_SPEED_CAP
+      // Grip calibrated to rise with corner speed can hold a band of speeds
+      // above one that doesn't: the corner's limit is the top of the highest.
+      // A band's edges lie on the curve's points or between steps of the scan.
+      if (o.cornerGrip)
+        for (const v of scan.filter((v) => v > lo)) {
+          if (lateralUse(i, v) <= 1) {
+            lo = v
+            break
+          }
+          hi = v
         }
-        hi = v
+      for (let k = 0; k < 50; k++) {
+        const mid = (lo + hi) / 2
+        if (lateralUse(i, mid) <= 1) lo = mid
+        else hi = mid
       }
-    for (let k = 0; k < 50; k++) {
-      const mid = (lo + hi) / 2
-      if (lateralUse(i, mid) <= 1) lo = mid
-      else hi = mid
-    }
-    return lo
-  })
+      return lo
+    })
+  byInputs.set(inputs, corner)
 
   /** The same, but none from a gear already on its limiter, so the choice moves up. */
   const drive = (v: number, gear: number) =>
@@ -434,6 +464,9 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
   let limited = 0
   let fuel = 0
   const gas: number[] = []
+  const pulls: boolean[] = []
+  const held: boolean[] = []
+  const tractions: number[] = []
   const rpm = speed.map((s, i) => rpmAt(s, gearAt[i]!))
   for (let i = 0; i < n; i++) {
     const v = speed[i]!
@@ -469,6 +502,9 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
     const throttle =
       onLimiter || spinning ? 1 : Math.min(1, Math.max(0, wanted / Math.max(1e-9, force(v, gear))))
     gas.push(throttle)
+    pulls.push(a > 1e-9 && !onLimiter && throttle >= 0.99)
+    held.push(onLimiter || v >= corner[i]! * (1 - 1e-9) || v < forward[i]! - 1e-9)
+    tractions.push(traction)
     // Below idle the clutch slips and the engine turns at idle, as forces take it.
     const engine = Math.min(Math.max(rpm[i]!, car.engine.idle), car.engine.limiter)
     fuel += (engine * throttle * (car.fuel.consumption ?? 0) * dt) / 1000
@@ -480,6 +516,9 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
     rpm,
     limiter: limited / n,
     gas,
+    pulling: pulls,
+    held,
+    traction: tractions,
     ...(car.fuel.consumption === undefined ? {} : { fuel }),
   }
 }
