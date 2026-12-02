@@ -647,7 +647,7 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
       const rw = wheelBraking(along.rear, across.rear, use.rear)
       const fb = frontBrake / 2
       const rb = rearBrake / 2
-      let most = 0
+      let most = Number.NEGATIVE_INFINITY
       // Each wheel's brake force at a pedal, set exactly where an axle's tire
       // reaches its grip: a pedal multiplied back can land past it.
       const at = (fp: number, rp: number) => {

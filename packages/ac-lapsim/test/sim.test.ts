@@ -1138,6 +1138,52 @@ describe("an axle braking without ABS, tire by tire", () => {
     else expect(time(0.95)).toBe(time(0.5))
   })
 
+  it("never locks a tire that slides too little to pay", () => {
+    // Braking through an arc for the hairpin, the front alone: holding both
+    // turning beats sliding one at 5% of its grip, so how little it would keep
+    // can't matter, though the inside tire is light enough to lock first.
+    const t = track([
+      ...Array(16).fill({ ...flat, curvature: 1 / 10 }),
+      ...Array(150).fill({ ...flat, curvature: 1 / 40 }),
+    ])
+    const time = (falloff: number) =>
+      lap(car({ brakes: { maxTorque: 3000, frontShare: 1 } }, { falloff }), t).time
+    expect(time(0.05)).toBe(time(0.01))
+    expect(time(0.95)).toBeLessThan(time(0.05))
+  })
+
+  it("slows as ABS would down a gentle bend its brakes can't hold it on", () => {
+    // 10% down, brakes short of the slope: the car must enter slow enough to
+    // reach the hairpin no faster than it can take it. Far from their grip,
+    // the tires brake alike with ABS or without.
+    const t = track([
+      ...Array(16).fill({ ...flat, curvature: 1 / 10 }),
+      ...Array(150).fill({ ...flat, grade: -0.1, curvature: 1 / 60 }),
+    ])
+    const speed = (abs: boolean) => {
+      // An engine strong enough that the brakes alone set the speed.
+      const engine = {
+        torque: { x: [0, 1e6], y: [2e4, 2e4] },
+        limiter: 1e6,
+        idle: 0,
+        inertia: 0,
+        turbos: [],
+      }
+      const c = car({
+        brakes: { maxTorque: 130, frontShare: 0.6 },
+        abs,
+        gears: oneGear,
+        wings: [],
+        engine,
+      })
+      return lap(c, t).speed
+    }
+    const without = speed(false)
+    const withAbs = speed(true)
+    expect(Math.max(...without.slice(16))).toBeGreaterThan(Math.min(...without.slice(16)) + 2)
+    for (const [i, v] of without.entries()) expect(v).toBeCloseTo(withAbs[i]!, 9)
+  })
+
   it.each([
     // The pair above, 1000 and 3000 of grip, half its cornering grip taken.
     ["below the lighter tire's grip, both turning", 500, { force: 1000, turning: 2 }],
