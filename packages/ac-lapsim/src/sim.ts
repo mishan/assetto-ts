@@ -40,6 +40,8 @@ export interface Setup {
   final: number
   /** Share of the brakes' torque at the front; the car's own when absent. */
   frontShare?: number
+  /** Degrees, by the setup.ini section that sets each wing; a wing's own where absent. */
+  wingAngles?: Record<string, number>
 }
 
 export interface SimOptions {
@@ -117,12 +119,11 @@ export function forces(car: Car, setup: Setup, o: SimOptions = {}) {
   let cda = 0
   let claFront = 0
   for (const w of car.wings) {
+    const angle = (w.setting && setup.wingAngles?.[w.setting.setting]) ?? w.angle
     const height = Math.max(0, car.cgHeight + w.position[1])
     const area = w.chord * w.span
-    const cl =
-      (w.cl ? lut(w.cl, w.angle) : 0) * w.clGain * (w.clHeight ? lut(w.clHeight, height) : 1)
-    const cd =
-      (w.cd ? lut(w.cd, w.angle) : 0) * w.cdGain * (w.cdHeight ? lut(w.cdHeight, height) : 1)
+    const cl = (w.cl ? lut(w.cl, angle) : 0) * w.clGain * (w.clHeight ? lut(w.clHeight, height) : 1)
+    const cd = (w.cd ? lut(w.cd, angle) : 0) * w.cdGain * (w.cdHeight ? lut(w.cdHeight, height) : 1)
     cla += cl * area
     cda += cd * area
     // A wing behind the rear axle lifts the front, as one ahead of the front lifts the rear.

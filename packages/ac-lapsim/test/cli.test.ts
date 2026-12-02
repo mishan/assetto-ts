@@ -43,6 +43,7 @@ describe("the command line", () => {
     const result = JSON.parse(out)
     expect(result).toMatchObject({ car: "touring", track: "oval", values: expect.any(Object) })
     expect(result.lapTime).toBeLessThanOrEqual(result.baselineLapTime)
+    expect(Object.keys(result.worth).sort()).toEqual(Object.keys(result.values).sort())
     expect(result.assumptions).toContain(
       "uncalibrated: power, drag and grip as the car's files state them",
     )

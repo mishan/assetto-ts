@@ -136,6 +136,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
           lapTime: found.lap.time,
           ...(found.towLap ? { towLapTime: found.towLap.time } : {}),
           baselineLapTime: found.baseline.time,
+          worth: found.worth,
           ...(race?.fuel ? { fuel: race.fuel } : {}),
           assumptions,
         },

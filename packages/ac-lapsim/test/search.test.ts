@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest"
 import type { Car, RatioSetting } from "../src/car.js"
 import { pick } from "../src/pick.js"
 import { optimize } from "../src/search.js"
-import { simulate } from "../src/sim.js"
+import { type Setup, simulate } from "../src/sim.js"
 import type { LapTrack } from "../src/track.js"
 import { car, flat, track } from "./support/car.js"
 
@@ -127,6 +127,15 @@ describe("searching a car's gearing", () => {
     expect(a! > b! && b! > d!).toBe(true)
     expect(found.assumptions).toContain(
       "the choices nearest the car's own gearing don't fall gear to gear; started from ones that do",
+    )
+    // Against the car's own third as it is, though it doesn't fall below second.
+    expect(found.worth.GEAR_3).toBeCloseTo(
+      simulate(
+        c,
+        { ...found.setup, gears: found.setup.gears.map((g, i) => (i === 2 ? 2.3 : g)) },
+        hairpinThen,
+      ).time - found.lap.time,
+      9,
     )
   })
 
@@ -255,6 +264,116 @@ describe("searching a car's brake balance", () => {
       ranges: { frontBias: { setting: "FRONT_BIAS", min: 50, max: 90, step: 2 } },
     })
     expect(optimize(c, hairpinThen).values.FRONT_BIAS).toBe(68)
+  })
+})
+
+describe("searching a car's wings", () => {
+  /** The box car with a rear wing set from 0 to 10 degrees, at 5 of its own: lift to 3, drag to 0.6. */
+  const winged = () =>
+    box({
+      wings: [
+        car().wings[0]!,
+        {
+          ...car().wings[0]!,
+          name: "REAR",
+          position: [0, 0.5, -1.8],
+          angle: 5,
+          clGain: 1,
+          cdGain: 1,
+          cl: { x: [0, 10], y: [0, 3] },
+          cd: { x: [0, 10], y: [0, 0.6] },
+          setting: { setting: "WING_1", min: 0, max: 10, step: 1 },
+        },
+      ],
+    })
+  const bend = track(Array.from({ length: 471 }, () => ({ ...flat, curvature: 1 / 150 })))
+
+  it.each([
+    ["none on an oval taken flat out, where only its drag counts", oval, {}, 0],
+    [
+      "all of it round a long bend its grip holds the car to, on an engine to spare",
+      bend,
+      { torque: { x: [0, 10000], y: [2000, 2000] } },
+      10,
+    ],
+  ])("sets %s", (_, t, engine, angle) => {
+    const c = winged()
+    expect(optimize({ ...c, engine: { ...c.engine, ...engine } }, t).values.WING_1).toBe(angle)
+  })
+
+  it("gears for the wing it chooses", () => {
+    const found = optimize(winged(), oval)
+    const fixed = winged()
+    fixed.wings[1] = { ...fixed.wings[1]!, angle: found.values.WING_1! }
+    delete fixed.wings[1].setting
+    const geared = optimize(fixed, oval)
+    expect([found.setup.gears, found.setup.final]).toEqual([geared.setup.gears, geared.setup.final])
+  })
+
+  it("searches six wings of 31 angles each in seconds, not every combination of them", () => {
+    const wing = winged().wings[1]!
+    const c = winged()
+    c.wings = [
+      c.wings[0]!,
+      ...Array.from({ length: 6 }, (_, i) => ({
+        ...wing,
+        cl: { x: [0, 30], y: [0, 1] },
+        cd: { x: [0, 30], y: [0, 0.2] },
+        setting: { setting: `WING_${i + 1}`, min: 0, max: 30, step: 1 },
+      })),
+    ]
+    const found = optimize(c, bend)
+    expect(Object.keys(found.values).filter((k) => k.startsWith("WING_"))).toHaveLength(6)
+  })
+
+  it("offers and sets an angle as finely as the setup gives it", () => {
+    const c = winged()
+    c.wings[1] = {
+      ...c.wings[1]!,
+      angle: 0.1234567,
+      setting: { setting: "WING_1", min: 0.1234567, max: 0.1234567, step: 1 },
+    }
+    const found = optimize(c, oval)
+    expect(found.values.WING_1).toBe(0.1234567)
+    expect(found.assumptions.join("\n")).not.toMatch(/isn't one the setup offers/)
+  })
+
+  it("says the car's own angle when the setup doesn't offer it", () => {
+    const c = winged()
+    c.wings[1] = { ...c.wings[1]!, angle: 32 }
+    expect(optimize(c, oval).assumptions).toContain(
+      "the car's own WING_1 angle, 32, isn't one the setup offers; compared with as it is",
+    )
+  })
+
+  it("says what each choice gains over the car's own, the rest as found", () => {
+    const c = {
+      ...winged(),
+      ranges: { frontBias: { setting: "FRONT_BIAS", min: 50, max: 90, step: 5 } },
+    }
+    const found = optimize(c, hairpinThen)
+    const own: Record<string, Setup> = {
+      ...Object.fromEntries(
+        [3, 2, 1.2].map((ratio, i) => [
+          `GEAR_${i + 1}`,
+          { ...found.setup, gears: found.setup.gears.map((g, j) => (j === i ? ratio : g)) },
+        ]),
+      ),
+      FINAL_GEAR_RATIO: { ...found.setup, final: 4 },
+      FRONT_BIAS: { ...found.setup, frontShare: c.brakes.frontShare },
+      WING_1: { ...found.setup, wingAngles: { WING_1: 5 } },
+    }
+    expect(Object.keys(found.worth).sort()).toEqual(Object.keys(own).sort())
+    for (const [key, setup] of Object.entries(own))
+      expect(found.worth[key]).toBeCloseTo(simulate(c, setup, hairpinThen).time - found.lap.time, 9)
+  })
+
+  it("says what the wing it chooses gains over the car's own", () => {
+    const c = winged()
+    const found = optimize(c, bend)
+    const own = simulate(c, { ...found.setup, wingAngles: { WING_1: 5 } }, bend).time
+    expect(found.worth.WING_1).toBeGreaterThan(0)
+    expect(found.worth.WING_1).toBeCloseTo(own - found.lap.time, 6)
   })
 })
 

@@ -42,6 +42,9 @@ export interface RatioSetting {
   snapped: boolean
 }
 
+/** More steps than this, and a range is no setup's: left out. */
+const MOST_STEPS = 10_000
+
 /** A setup.ini setting chosen from MIN to MAX in steps of STEP. */
 export interface Range {
   setting: string
@@ -76,6 +79,8 @@ export interface Wing {
   /** By ground height, meters; absent as above. */
   clHeight: Lut | undefined
   cdHeight: Lut | undefined
+  /** The angles the setup offers, its `[WING_n]` setting `angle`'s degrees; none when it can't change. */
+  setting?: Range
 }
 
 export interface Turbo {
@@ -257,12 +262,20 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
       warn(`setup.ini ${section} has no ${missing.join(" or ")}; left out`)
       return undefined
     }
-    const [min, max, step] = ["MIN", "MAX", "STEP"].map((k) => num("setup.ini", section, k)) as [
-      number,
-      number,
-      number,
-    ]
-    if (min <= max && step > 0) return { setting: section, min, max, step }
+    // A setting the setup can't be read for is left out, not the car refused:
+    // the car runs on as its files set it.
+    const raw = ["MIN", "MAX", "STEP"].map((k) => str("setup.ini", section, k)!)
+    const [min, max, step] = raw.map(atof) as [number, number, number]
+    if (![min, max, step].every(Number.isFinite)) {
+      warn(`setup.ini ${section} has a MIN, MAX or STEP that isn't a number; left out`)
+      return undefined
+    }
+    for (const [i, k] of ["MIN", "MAX", "STEP"].entries())
+      if (!clean(raw[i]!, [min, max, step][i]!))
+        warn(`setup.ini ${section}.${k} is "${raw[i]}"; read as ${[min, max, step][i]}`)
+    // A step too fine to count through is no setup's, and would never end.
+    if (min <= max && step > 0 && (max - min) / step <= MOST_STEPS && min + step !== min)
+      return { setting: section, min, max, step }
     warn(`setup.ini ${section} runs from ${min} to ${max} in steps of ${step}; left out`)
     return undefined
   }
@@ -380,6 +393,7 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
       }
       return num("aero.ini", s, key)
     }
+    const setting = range(s)
     const raw = (str("aero.ini", s, "POSITION") ?? "").split(",")
     const position = raw.map(atof)
     if (position.length !== 3 || !position.every(Number.isFinite))
@@ -398,8 +412,12 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
       cd: named("LUT_AOA_CD"),
       clHeight: named("LUT_GH_CL"),
       cdHeight: named("LUT_GH_CD"),
+      ...(setting ? { setting } : {}),
     }
   })
+  const aeroWings = new Set(sections("aero.ini", /^WING_\d+$/))
+  for (const s of sections("setup.ini", /^WING_\d+$/))
+    if (!aeroWings.has(s)) warn(`setup.ini sets ${s}, which aero.ini doesn't have; left out`)
   if (sections("aero.ini", /^DYNAMIC_CONTROLLER_\d+$/).length > 0)
     warn(
       "aero.ini has dynamic controllers, which move wings as the car runs; read at their static angles",

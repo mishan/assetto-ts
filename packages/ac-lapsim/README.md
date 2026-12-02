@@ -1,8 +1,8 @@
 # ac-lapsim
 
 Simulates a lap of an Assetto Corsa car from the car's own physics data and a
-track's AI line, and finds the gearing and brake balance that lap fastest and
-the fuel a race needs.
+track's AI line, and finds the gearing, brake balance and wing angles that lap
+fastest and the fuel a race needs, with what each is worth.
 
 ```sh
 ac-lapsim --car content/cars/pm3dm_volvo_s40_btcc --track content/tracks/rt_daytona/tri-oval \
@@ -11,7 +11,10 @@ ac-lapsim --car content/cars/pm3dm_volvo_s40_btcc --track content/tracks/rt_dayt
 
 prints the choice for each setting it searched, by its `setup.ini` section: for
 a ratio, the index into its ratio file; for the brake balance and fuel, the
-value. With them come the lap times, the race's fuel, and what it assumed:
+value. With them come the lap times, the race's fuel, what it assumed, and for
+each searched setting but fuel the seconds its choice gains over the car's own
+value (`worth`): that one setting put back, every other as found, not the
+car's whole own setup:
 
 ```json
 {
@@ -22,6 +25,7 @@ value. With them come the lap times, the race's fuel, and what it assumed:
   "lapTime": 53.16,
   "towLapTime": 51.6,
   "baselineLapTime": 59.17,
+  "worth": { "GEAR_6": 4.16, "FINAL_GEAR_RATIO": 1.23, "FRONT_BIAS": 0 },
   "fuel": { "perLap": 1.35, "laps": 24, "liters": 37.0 },
   "assumptions": [
     "grip as the car's files state it",
