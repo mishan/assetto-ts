@@ -8,11 +8,12 @@ import { type Car, CarDataError, carFromFiles, lut, parseLut } from "../src/car.
 import { loadCar } from "../src/load.js"
 import { CAR, tire } from "./support/car-files.js"
 
-const files = (over: Record<string, string | undefined> = {}): Map<string, Buffer> =>
+// Plain byte arrays, as a browser holds them, not Node Buffers.
+const files = (over: Record<string, string | undefined> = {}): Map<string, Uint8Array> =>
   new Map(
     Object.entries({ ...CAR, ...over })
       .filter((e): e is [string, string] => e[1] !== undefined)
-      .map(([k, v]) => [k, Buffer.from(v, "latin1")]),
+      .map(([k, v]) => [k, Uint8Array.from(Buffer.from(v, "latin1"))]),
   )
 const read = (over: Record<string, string | undefined> = {}) => carFromFiles("touring", files(over))
 const fixed = (ratios: number[]) => ({
@@ -657,7 +658,7 @@ describe("loading a car's folder", () => {
   })
   afterAll(() => rm(dir, { recursive: true, force: true }))
 
-  const unpack = async (car: string, contents: Map<string, Buffer>) => {
+  const unpack = async (car: string, contents: Map<string, Uint8Array>) => {
     await mkdir(join(car, "data"), { recursive: true })
     for (const [name, body] of contents) await writeFile(join(car, "data", name), body)
   }
@@ -723,7 +724,7 @@ describe("loading a car's folder", () => {
 })
 
 /** An archive as the game's tools write one: each byte shifted up by the folder's key. */
-function pack(folder: string, contents: Map<string, Buffer>): Buffer {
+function pack(folder: string, contents: Map<string, Uint8Array>): Buffer {
   const key = acdKey(folder)
   const parts: Buffer[] = []
   for (const [name, body] of contents) {

@@ -64,9 +64,13 @@ export function parseFastLane(buf: Uint8Array): LinePoint[] {
   const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength)
   const u32 = (o: number) => view.getUint32(o, true)
   const f32 = (o: number) => view.getFloat32(o, true)
+  if (buf.length < 16)
+    throw new Error(`fast_lane.ai is ${buf.length} bytes, too short for its header`)
   const version = u32(0)
   const count = u32(4)
   if (version !== 7) throw new Error(`fast_lane.ai version ${version}; only 7 has been measured`)
+  if (16 + count * 20 > buf.length)
+    throw new Error(`fast_lane.ai holds ${count} points, but ends before the last of them`)
   const points: LinePoint[] = []
   let o = 16
   for (let i = 0; i < count; i++, o += 20) {

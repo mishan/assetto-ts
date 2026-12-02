@@ -126,6 +126,13 @@ describe("Track", () => {
     expect(Math.hypot(...mid)).toBeCloseTo(1, 6)
   })
 
+  it.each([
+    [2, /2 bytes, too short for its header/],
+    [16 + 20 * 3, /ends before the last of them/],
+  ])("refuses a racing line cut short at %d bytes", (bytes, message) => {
+    expect(() => parseFastLane(fastLane(loop("left")).subarray(0, bytes))).toThrow(message)
+  })
+
   it("refuses a racing line in a version nobody has measured", () => {
     const buf = fastLane(loop("left"))
     buf.writeUInt32LE(8, 0)

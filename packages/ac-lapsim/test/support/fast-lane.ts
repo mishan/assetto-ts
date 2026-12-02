@@ -8,8 +8,8 @@ export interface Pt {
   n: [number, number, number]
 }
 
-/** A fast_lane.ai (version 7) with these points and their normals. */
-export function fastLane(points: Pt[]): Buffer {
+/** A fast_lane.ai (version 7) with these points and their normals, as a plain byte array, as a browser holds it. */
+export function fastLane(points: Pt[]): Uint8Array {
   const head = Buffer.alloc(16)
   head.writeUInt32LE(7, 0)
   head.writeUInt32LE(points.length, 4)
@@ -32,7 +32,7 @@ export function fastLane(points: Pt[]): Buffer {
     extra.writeFloatLE(6, i * 72 + 24)
     for (const [k, v] of p.n.entries()) extra.writeFloatLE(v, i * 72 + 36 + k * 4)
   })
-  return Buffer.concat([head, body, count, extra])
+  return Uint8Array.from(Buffer.concat([head, body, count, extra]))
 }
 
 /**
@@ -40,7 +40,7 @@ export function fastLane(points: Pt[]): Buffer {
  * the surface leaning `bank` radians toward the car's left and the road
  * rising `grade` meters a meter for the first half and falling after.
  */
-export function circle(r: number, turn: "left" | "right", bank = 0, grade = 0): Buffer {
+export function circle(r: number, turn: "left" | "right", bank = 0, grade = 0): Uint8Array {
   const n = Math.round(2 * Math.PI * r)
   const sign = turn === "left" ? 1 : -1
   const points: Pt[] = []
@@ -66,7 +66,7 @@ export type Leg = { straight: number } | { turn: "left" | "right"; degrees: numb
  * and upright. Turning left turns toward AC's left of forward (fx, fz), which
  * is (fz, -fx).
  */
-export function walk(legs: readonly Leg[]): Buffer {
+export function walk(legs: readonly Leg[]): Uint8Array {
   let [x, z, fx, fz] = [0, 0, 0, 1]
   const points: Pt[] = []
   for (const leg of legs) {

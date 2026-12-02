@@ -10,15 +10,22 @@ const entries: Record<string, string> = {
   "ac-ai-line": join(packages, "ac-ai-line/src/index.ts"),
 }
 
-/** Every module a file reaches through its imports, and each import that can't run in a browser. */
+/** Node's own names, which a browser bundle has no definition for. */
+const NODE_ONLY = /\b(Buffer|process|NodeJS|require|__dirname|global)\b|\bimport\s*\(/
+
+/** Every module a file reaches through its imports, and each import or name that can't run in a browser. */
 function reach(file: string, seen = new Set<string>(), bad: string[] = []) {
   if (seen.has(file)) return bad
   seen.add(file)
+  const where = file.slice(packages.length + 1)
   const source = readFileSync(file, "utf8")
-  for (const [, spec] of source.matchAll(/^(?:import|export)[^;]*?from\s+"([^"]+)"/gms)) {
+  const code = source.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "")
+  const used = NODE_ONLY.exec(code)
+  if (used) bad.push(`${where} uses ${used[0]}`)
+  for (const [, spec] of code.matchAll(/^(?:import|export)\s+(?:[^;]*?\sfrom\s+)?"([^"]+)"/gms)) {
     if (spec!.startsWith(".")) reach(join(dirname(file), spec!.replace(/\.js$/, ".ts")), seen, bad)
     else if (entries[spec!]) reach(entries[spec!]!, seen, bad)
-    else bad.push(`${file.slice(packages.length + 1)} imports ${spec}`)
+    else bad.push(`${where} imports ${spec}`)
   }
   return bad
 }
