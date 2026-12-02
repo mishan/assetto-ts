@@ -24,6 +24,24 @@ function randomExposure(r: () => number): Exposure {
 }
 
 describe("what more drive is worth on a lap", () => {
+  it("reads a lap of 200,000 points, as a fine step on a long track gives", () => {
+    const n = 200_000
+    const lap: Lap = {
+      time: 0,
+      speed: Array.from({ length: n }, (_, i) => 10 + (i % 100) / 10),
+      gear: Array(n).fill(1),
+      rpm: Array(n).fill(0),
+      limiter: 0,
+      gas: Array(n).fill(1),
+      pulling: Array.from({ length: n }, (_, i) => i % 100 !== 99),
+      traction: Array(n).fill(5000),
+      held: Array.from({ length: n }, (_, i) => i % 100 === 99),
+    }
+    const c = car({})
+    const e = exposure(c, ownSetup(c), {}, 0.05, [{ lap, weight: 1 }])
+    expect(e.points.flat()).toHaveLength(n - n / 100)
+  })
+
   it("is ds^2 / m x the sum of 1 / v^3 on to where the speed is next held, through shifts and across the start", () => {
     // Held at point 2; pulling at 3, 4, 0 and 1; shifting at 5, still on the way up.
     const speed = [30, 35, 25, 10, 15, 20]

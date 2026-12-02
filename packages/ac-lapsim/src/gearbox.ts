@@ -43,7 +43,9 @@ export function exposure(
   laps: readonly { lap: Lap; weight: number }[],
 ): Exposure {
   const model = forces(car, setup, o)
-  const top = Math.max(...laps.flatMap(({ lap }) => lap.speed))
+  // A loop, not a spread: a fine step on a long track gives more points than a call takes.
+  let top = 0
+  for (const { lap } of laps) for (const v of lap.speed) if (v > top) top = v
   const bins = Math.ceil((top * 1.5) / BIN) + 1
   const points: { worth: number; traction: number }[][] = Array.from({ length: bins }, () => [])
   const shift = new Float64Array(bins)
@@ -119,10 +121,26 @@ function prepare(
       return out
     }),
   )
-  /** The first bin from which the gear above pulls at least as hard as the one below. */
-  const crossing = (lower: Float64Array, upper: Float64Array) => {
-    for (let b = 0; b < bins; b++) if (upper[b]! >= lower[b]! && upper[b]! > 0) return b
-    return bins
+  /**
+   * The first bin from which gear i + 1 at choice b pulls at least as hard as
+   * gear i at choice a; once a pair, as the search asks for each over and over.
+   */
+  const crossings = new Map<string, number>()
+  const crossing = (i: number, a: number, b: number) => {
+    const key = `${i} ${a} ${b}`
+    let x = crossings.get(key)
+    if (x === undefined) {
+      const lower = F[i]![a]!
+      const upper = F[i + 1]![b]!
+      x = bins
+      for (let k = 0; k < bins; k++)
+        if (upper[k]! >= lower[k]! && upper[k]! > 0) {
+          x = k
+          break
+        }
+      crossings.set(key, x)
+    }
+    return x
   }
   const shiftTime = car.shiftUpMs / 1000
   /**
@@ -153,12 +171,12 @@ export function gearboxWorth(
   picks: readonly number[],
   final: number,
 ): number {
-  const { bins, F, crossing, shift, band } = prepare(car, setup, o, e, choices, final)
+  const { bins, crossing, shift, band } = prepare(car, setup, o, e, choices, final)
   const n = picks.length
   let worth = 0
   let lo = 0
   for (let i = 0; i < n; i++) {
-    const hi = i < n - 1 ? crossing(F[i]![picks[i]!]!, F[i + 1]![picks[i + 1]!]!) : bins
+    const hi = i < n - 1 ? crossing(i, picks[i]!, picks[i + 1]!) : bins
     // A gear the one above takes over from before it takes over itself is
     // never in use: its band would count twice.
     if (hi < lo) return Number.NEGATIVE_INFINITY
@@ -185,7 +203,7 @@ export function bestGearbox(
   own: readonly number[],
   final: number,
 ): number[] | undefined {
-  const { bins, F, crossing, shift, band } = prepare(car, setup, o, e, choices, final)
+  const { bins, crossing, shift, band } = prepare(car, setup, o, e, choices, final)
   const n = choices.length
   // A whisker against each step from the current choice, so a gear nothing
   // tells apart stays where it is.
@@ -208,7 +226,7 @@ export function bestGearbox(
   for (const [a, ra] of choices[0]!.entries())
     for (const [b, rb] of choices[1]!.entries()) {
       if (!(rb < ra)) continue
-      const x = crossing(F[0]![a]!, F[1]![b]!)
+      const x = crossing(0, a, b)
       const value = band(0, a, 0, x) - shift(0, b, x) - stay(0, a)
       layer.set(key(a, b), { value, from: -1 })
     }
@@ -219,10 +237,10 @@ export function bestGearbox(
       for (const [a, ra] of choices[i]!.entries()) {
         const here = layer.get(key(p, a))
         if (!here) continue
-        const lo = crossing(F[i - 1]![p]!, F[i]![a]!)
+        const lo = crossing(i - 1, p, a)
         for (const [b, rb] of choices[i + 1]!.entries()) {
           if (!(rb < ra)) continue
-          const hi = crossing(F[i]![a]!, F[i + 1]![b]!)
+          const hi = crossing(i, a, b)
           if (hi < lo) continue
           const value = here.value + band(i, a, lo, hi) - shift(i, b, hi) - stay(i, a)
           const was = next.get(key(a, b))
@@ -236,7 +254,7 @@ export function bestGearbox(
   let best: { value: number; a: number; b: number } | undefined
   for (const [k, cell] of layer) {
     const [a, b] = k.split(" ").map(Number) as [number, number]
-    const lo = crossing(F[n - 2]![a]!, F[n - 1]![b]!)
+    const lo = crossing(n - 2, a, b)
     const value = cell.value + band(n - 1, b, lo, bins) - stay(n - 1, b)
     if (!best || value > best.value) best = { value, a, b }
   }
