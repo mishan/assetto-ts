@@ -364,7 +364,9 @@ describe("searching a car's wings", () => {
     ]
     const found = optimize(c, bend)
     expect(Object.keys(found.values).filter((k) => k.startsWith("WING_"))).toHaveLength(6)
-  })
+    // Every combination is 31^6, near 900 million laps: hours. This takes 2 s
+    // here and over 5 s on a slow CI runner, so vitest's 5 s default is too tight.
+  }, 20_000)
 
   it("offers and sets an angle as finely as the setup gives it", () => {
     const c = winged()
