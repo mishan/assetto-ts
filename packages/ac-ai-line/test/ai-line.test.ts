@@ -126,9 +126,25 @@ describe("Track", () => {
     expect(Math.hypot(...mid)).toBeCloseTo(1, 6)
   })
 
+  it.each([
+    [2, /2 bytes, too short for its header/],
+    [16 + 20 * 3, /ends before the last of them/],
+  ])("refuses a racing line cut short at %d bytes", (bytes, message) => {
+    expect(() => parseFastLane(fastLane(loop("left")).subarray(0, bytes))).toThrow(message)
+  })
+
   it("refuses a racing line in a version nobody has measured", () => {
     const buf = fastLane(loop("left"))
     buf.writeUInt32LE(8, 0)
     expect(() => parseFastLane(buf)).toThrow(/version 8/)
   })
+})
+
+it("reads a line handed as a window at an odd offset into larger memory, as Node's pooled Buffers are", () => {
+  const whole = fastLane(loop("left"))
+  const memory = new Uint8Array(whole.length + 7)
+  memory.set(whole, 3)
+  const points = parseFastLane(memory.subarray(3, 3 + whole.length))
+  expect(points.length).toBeGreaterThan(0)
+  expect(points).toEqual(parseFastLane(whole))
 })

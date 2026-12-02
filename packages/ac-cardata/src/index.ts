@@ -1,9 +1,11 @@
 export {
+  type AcdFiles,
   acdKey,
   type CarFiles,
   carDriverEyes,
   carWheels,
   driverEyes,
+  latin1,
   parseIni,
   readAcd,
   readCarFile,

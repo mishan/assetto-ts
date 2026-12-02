@@ -59,6 +59,9 @@ found.lap.time // the same as simulate(car, found.setup, track, calibration).tim
   reading of odd data isn't known (a curve a wing names that isn't there, a
   key set twice), it reads one way and lists it in `warnings`; it throws
   `CarDataError` for data it can't simulate, such as tires older than version 10.
+- `ac-lapsim/core` is everything but `loadCar` and `loadTrack`, with no Node
+  APIs, for a browser: `carFromFiles(folder, files)` and
+  `trackFromLine(bytes)` take bytes you already hold.
 - `simulate` is a quasi-steady-state lap: the car as a point mass on the line,
   as fast as each corner allows, accelerating and braking as hard as engine,
   brakes and tires allow. The readings of AC's data it relies on are listed at

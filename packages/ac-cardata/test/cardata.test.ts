@@ -13,6 +13,7 @@ import {
   readCarFile,
   wheelsFromSuspension,
 } from "../src/cardata.js"
+import { latin1, readAcd as readBytes } from "../src/core.js"
 
 /** An archive as the game's tools write one: each byte shifted up by the key. */
 function pack(folder: string, files: Record<string, string>, marker = false): Buffer {
@@ -202,5 +203,31 @@ describe("driverEyes", () => {
   it("says what it found when it can't use it", () => {
     expect(() => driverEyes("[GRAPHICS]\nDRIVEREYES=0.3,1.1")).toThrow(/DRIVEREYES: "0.3,1.1"/)
     expect(() => driverEyes("[BASIC]\nTOTALMASS=1000")).toThrow(/no usable GRAPHICS.DRIVEREYES$/)
+  })
+})
+
+describe("./core, for a browser", () => {
+  it("reads an archive handed as a window at an odd offset into larger memory, as Node's pooled Buffers are", () => {
+    // Bytes 0x80-0x9F are where Latin-1 and windows-1252 differ.
+    const text = "[BASIC]\nNAME=Caf\xe9 \x80\x85\x9f\n"
+    const whole = pack("abarth500", { "car\x85.ini": text })
+    const memory = new Uint8Array(whole.length + 7)
+    memory.set(whole, 3)
+    const files = readBytes(memory.subarray(3, 3 + whole.length), "abarth500")
+    expect([...files.keys()]).toEqual(["car\x85.ini"])
+    expect([...files.get("car\x85.ini")!]).toEqual([...Buffer.from(text, "latin1")])
+  })
+
+  it("reads text as Node's latin1 does, every byte its own character", () => {
+    const bytes = Uint8Array.from({ length: 256 }, (_, i) => i)
+    expect(latin1(bytes)).toBe(Buffer.from(bytes).toString("latin1"))
+    const long = new Uint8Array(20_000).fill(0x9f)
+    expect(latin1(long)).toBe("\x9f".repeat(20_000))
+  })
+
+  it("still hands Node callers Buffers", () => {
+    const file = readAcd(pack("abarth500", { "car.ini": "[BASIC]\n" }), "abarth500").get("car.ini")
+    expect(Buffer.isBuffer(file)).toBe(true)
+    expect(file!.toString("latin1")).toBe("[BASIC]\n")
   })
 })

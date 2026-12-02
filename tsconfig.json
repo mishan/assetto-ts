@@ -23,7 +23,8 @@
     // first; each package's own build reads the others' built output instead.
     "paths": {
       "ac-ai-line": ["./packages/ac-ai-line/src/index.ts"],
-      "ac-cardata": ["./packages/ac-cardata/src/index.ts"]
+      "ac-cardata": ["./packages/ac-cardata/src/index.ts"],
+      "ac-cardata/core": ["./packages/ac-cardata/src/core.ts"]
     }
   },
   "include": ["packages/*/src/**/*.ts", "packages/*/test/**/*.ts"]
