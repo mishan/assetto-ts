@@ -59,6 +59,13 @@ found.lap.time // the same as simulate(car, found.setup, track, calibration).tim
   reading of odd data isn't known (a curve a wing names that isn't there, a
   key set twice), it reads one way and lists it in `warnings`; it throws
   `CarDataError` for data it can't simulate, such as tires older than version 10.
+- `plan(car, track, trackName, options)` is what the command line prints:
+  the search, fuel for a race, and every assumption. `fileValues(plan)`
+  names its values as setup files do (setup.ini's `GEAR_1` is a file's
+  `INTERNAL_GEAR_2`), and `mergeSetup(base, values)` writes them over one of
+  the driver's own setups. The game keeps whatever was loaded for a setting a
+  file leaves out, so a file only means the same car every time when it lists
+  them all.
 - `ac-lapsim/core` is everything but `loadCar` and `loadTrack`, with no Node
   APIs, for a browser: `carFromFiles(folder, files)` and
   `trackFromLine(bytes)` take bytes you already hold.
