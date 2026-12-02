@@ -233,6 +233,48 @@ describe("calibrating a car's forces to real laps", () => {
     expect(found(k)).toEqual(expected)
   })
 
+  it("leaves out pulling out of a corner on what the turn leaves the driven tires", () => {
+    // Front-drive, with the weaker tires and most of the weight in front: in
+    // a 42 m turn at 20 m/s the front takes 97% of its grip turning, and
+    // pulls with a quarter of its straight-line grip, though the engine
+    // gives less than half that grip and the rear has grip to spare.
+    const fwd: Car = {
+      ...c,
+      drive: "FWD",
+      frontWeight: 0.7,
+      tires: {
+        front: { ...c.tires.front, dxRef: 1, dyRef: 1 },
+        rear: { ...c.tires.rear, dxRef: 1.5, dyRef: 1.5 },
+      },
+    }
+    const turn = { ...flat, curvature: (0.97 * G) / 20 ** 2 }
+    const t = track([...straight.points.map(({ s: _, ...p }) => p), ...Array(500).fill(turn)])
+    const f = forces(fwd, setup)
+    const engine = f.force(20, 0)
+    const [front] = f.loads(20, G, 0)
+    expect(engine).toBeLessThan(0.5 * 2 * front)
+    expect(engine).toBeGreaterThan(0.5 * 2 * front * Math.sqrt(1 - 0.97 ** 2))
+    const at = (s: number): Run => {
+      const samples = Array.from({ length: 60 }, (_, i): LapSample => {
+        const v = 20 + (0.3 * i) / 20
+        return {
+          t: i / 20,
+          pos: [0, 0, 0],
+          vel: [0, 0, v],
+          rpm: f.rpmAt(v, 0),
+          gear: 1,
+          gas: 1,
+          s,
+          speed: v,
+        }
+      })
+      return { samples, gaps: samples.map(() => Number.POSITIVE_INFINITY) }
+    }
+    const rows = (r: Run) => calibrate(fwd, t, [r]).used.alone
+    expect(rows(at(500))).toBeGreaterThan(40)
+    expect(rows(at(10500))).toBe(0)
+  })
+
   it("finds the share of drag a car ahead takes away, by the gap to it", () => {
     const k = calibrate(c, straight, [
       ...three(real),

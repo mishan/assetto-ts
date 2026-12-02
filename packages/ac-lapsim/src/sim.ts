@@ -104,6 +104,10 @@ export function shape(p: TrackPoint): Shape {
   }
 }
 
+/** What's left of an axle's grip for driving or braking once the corner takes its share. */
+const ellipse = (capacity: number, use: number) =>
+  capacity * Math.sqrt(Math.max(0, 1 - Math.min(1, use) ** 2))
+
 /** The forces on a car in a setup, shared by a lap and by a calibration against real ones. */
 export function forces(car: Car, setup: Setup, o: SimOptions = {}) {
   if (setup.gears.length === 0) throw new Error("a setup needs at least one gear")
@@ -172,6 +176,10 @@ export function forces(car: Car, setup: Setup, o: SimOptions = {}) {
       rear: of(car.tires.rear, rear, 1 - car.frontWeight),
     }
   }
+  /** The most the driven axles can pull, each with what its own share of the turn leaves. */
+  const traction = (f: number, r: number, use: { front: number; rear: number }) =>
+    (car.drive !== "RWD" ? ellipse(2 * mu(car.tires.front, f, false) * f, use.front) : 0) +
+    (car.drive !== "FWD" ? ellipse(2 * mu(car.tires.rear, r, false) * r, use.rear) : 0)
   /** Drag from the tires' slip angle: each axle's lateral force tilted back by the angle the grip in use there needs. */
   const cornering = (lateral: number, use: { front: number; rear: number }) => {
     const tilt = (t: Tire, share: number, u: number) =>
@@ -246,6 +254,7 @@ export function forces(car: Car, setup: Setup, o: SimOptions = {}) {
     loads,
     mu,
     axleUse,
+    traction,
     cornering,
     need,
     slip,
@@ -266,7 +275,7 @@ const limits = new WeakMap<Car, WeakMap<LapTrack, Map<string, number[]>>>()
 
 export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions = {}): Lap {
   const model = forces(car, setup, o)
-  const { m, overall, rpmAt, force, drag, rolling, loads, mu, axleUse, cornering } = model
+  const { m, overall, rpmAt, force, drag, rolling, loads, mu, axleUse, traction, cornering } = model
   const { points, step: ds } = track
   const n = points.length
   let geometry = shapes.get(track)
@@ -353,13 +362,6 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
     const [f, r] = loads(v, normal, 0)
     return axleUse(f, r, lateral, corner[i]!)
   }
-  /** What's left of an axle's grip for driving or braking once the corner takes its share. */
-  const ellipse = (capacity: number, use: number) =>
-    capacity * Math.sqrt(Math.max(0, 1 - Math.min(1, use) ** 2))
-  /** The most the driven axles can pull, each with what its own share of the turn leaves. */
-  const traction = (f: number, r: number, use: { front: number; rear: number }) =>
-    (car.drive !== "RWD" ? ellipse(2 * mu(car.tires.front, f, false) * f, use.front) : 0) +
-    (car.drive !== "FWD" ? ellipse(2 * mu(car.tires.rear, r, false) * r, use.rear) : 0)
 
   // Forward: as hard as the engine and the driven tires allow, round until a
   // lap ends as the last did. From the slowest corner's limit, or from rest
@@ -435,6 +437,9 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
     const braking = (d: number) => {
       const [f, r] = loads(vi, normal, -d)
       const use = axleUse(f, r, lateral, corner[i]!)
+      // Braking harder takes load from the rear: past where it holds its share
+      // of the turn the car spins, so no deceleration there is open to it.
+      if (use.front > 1 || use.rear > 1) return 0
       const frontGrip = ellipse(2 * mu(car.tires.front, f, false) * f, use.front)
       const rearGrip = ellipse(2 * mu(car.tires.rear, r, false) * r, use.rear)
       // Without ABS the pedal goes only as far as the first axle to lock allows:
@@ -477,7 +482,10 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
     let lo = least
     const top = frontBrake + rearBrake + unbraked + m * Math.abs(lateral)
     let hi = Math.max(top / bare, top / whole)
-    for (let j = 0; j < 60 && hi - lo > 1e-3; j++) {
+    // Finely: where an axle's share of the turn sets it, the deceleration
+    // drops to nothing just past the answer, and a coarse one moves with
+    // where the lap starts.
+    for (let j = 0; j < 60 && hi - lo > 1e-6; j++) {
       const mid = (lo + hi) / 2
       if (braking(mid) > mid) lo = mid
       else hi = mid

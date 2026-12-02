@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import type { Car, Tire } from "../src/car.js"
-import { forces, ownSetup, type Setup, type SimOptions, simulate } from "../src/sim.js"
+import { forces, ownSetup, type Setup, type SimOptions, shape, simulate } from "../src/sim.js"
 import type { LapTrack, TrackPoint } from "../src/track.js"
 import { car, flat, oneGear, tire, track } from "./support/car.js"
 
@@ -312,6 +312,24 @@ describe("a lap, against what can be worked out by hand", () => {
         const rear = 1.5 * 0.3 * Math.sqrt(1 - (turn / 1.5) ** 2)
         expect(d / (G * (front + rear))).toBeCloseTo(1, 2)
       }
+    })
+
+    it("brakes no harder than leaves the weaker rear, unloaded, its share of the turn", () => {
+      const c = { ...uneven("RWD", false), cgHeight: 0.45 }
+      const bend = { ...flat, curvature: 1 / 200 }
+      const t = track([...Array(300).fill(bend), ...Array(30).fill({ ...flat, curvature: 1 / 20 })])
+      const { speed } = lap(c, t)
+      const f = forces(c, ownSetup(c))
+      let slowing = 0
+      for (let i = 0; i < 299; i++) {
+        const [v, next] = [speed[i]!, speed[i + 1]!]
+        if (!(next < v - 1e-9)) continue
+        slowing++
+        const { lateral, normal } = f.need(shape(t.points[i]!), next)
+        const [front, rear] = f.loads(next, normal, -(v * v - next * next) / 4)
+        expect(f.axleUse(front, rear, lateral, next).rear).toBeLessThanOrEqual(1 + 1e-3)
+      }
+      expect(slowing).toBeGreaterThan(20)
     })
   })
 

@@ -150,10 +150,13 @@ export function calibrate(
       const p = shape(track.points[((Math.round(x.s / track.step) % n) + n) % n]!)
       const turning = (x.rpm * 2 * Math.PI) / 60 / x.speed
       const x1 = f.torque(x.rpm) * turning
-      const [front, rear] = f.loads(x.speed, f.need(p, x.speed).normal, accel)
-      const grip =
-        (car.drive !== "RWD" ? 2 * f.mu(car.tires.front, front, false) * front : 0) +
-        (car.drive !== "FWD" ? 2 * f.mu(car.tires.rear, rear, false) * rear : 0)
+      // As the sim pulls: each axle's share of the turn at steady load, the
+      // grip it leaves at the load the acceleration moves.
+      const { lateral, normal } = f.need(p, x.speed)
+      const [steadyFront, steadyRear] = f.loads(x.speed, normal, 0)
+      const use = f.axleUse(steadyFront, steadyRear, lateral, x.speed)
+      const [front, rear] = f.loads(x.speed, normal, accel)
+      const grip = f.traction(front, rear, use)
       if (x1 > TRACTION * grip) continue
       const mass = f.inertial(turning)
       const y = mass * accel + f.rolling(x.speed) + f.slip(p, x.speed) + f.climb(p)
