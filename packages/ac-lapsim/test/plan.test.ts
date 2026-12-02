@@ -102,6 +102,8 @@ describe("a setup written over the driver's own", () => {
       "[CAR] ; mine\nMODEL=x\n[FRONT_BIAS] // brakes\n  value = 1 ; was 1\n",
       "[CAR] ; mine\nMODEL=x\n[FRONT_BIAS] // brakes\n  value = 70 ; was 1\n",
     ],
+    // A VALUE line added under a header ending CR: the header keeps its CR.
+    ["[CAR]\nMODEL=x\n[FRONT_BIAS]\r; keep\r", "[CAR]\nMODEL=x\n[FRONT_BIAS]\rVALUE=70\n; keep\r"],
     // Names in another case; mixed and CR-only line endings, each kept.
     ["[car]\r\nMODEL=x\n[front_bias]\rVALUE=1\r", "[car]\r\nMODEL=x\n[front_bias]\rVALUE=70\r"],
   ])("sets FRONT_BIAS in %j as the game would read it", (base, merged) => {
@@ -185,20 +187,23 @@ describe("a setup written over the driver's own", () => {
           )
       for (const [section, value] of Object.entries(given))
         expect(after.get(section)?.get("VALUE")).toBe(String(value))
-      // Every line of a section not given is byte for byte as it was.
-      const untouched = (t: string) => {
+      // Every line but a given section's VALUE is byte for byte as it was, its
+      // ending included; all that's new is VALUE lines, and headers at the end.
+      const kept = (t: string) => {
         let current: string | undefined
         return t
           .split(/(?<=\r\n|\n|\r(?!\n))/)
           .filter((line) => {
             const head = /^\s*\[([^\]]+)\]/.exec(line)
             if (head) current = head[1]!.trim()
-            return current === undefined || !(current in given)
+            return !(current !== undefined && current in given && /^\s*value\s*=/i.test(line))
           })
           .join("")
-          .replace(/[\r\n]+$/, "")
       }
-      expect(untouched(merged), JSON.stringify({ text, given })).toBe(untouched(text))
+      const old = kept(text)
+      const now = kept(merged)
+      expect(now.startsWith(old), JSON.stringify({ text, given })).toBe(true)
+      expect(now.slice(old.length)).toMatch(/^(\r\n|\n|\r)?(\[[A-Z_0-9]+\](\r\n|\n|\r))*$/)
     }
   })
 })

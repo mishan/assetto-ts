@@ -211,7 +211,7 @@ export function mergeSetup(base: string, values: Record<string, number>): string
     .sort(([a], [b]) => lastHead.get(b)! - lastHead.get(a)!)) {
     const at = lastHead.get(key)! + 1
     lines.splice(at, 0, `VALUE=${value}`)
-    ends.splice(at - 1, 0, eol)
+    ends.splice(at, 0, eol)
   }
   let text = lines.map((line, i) => line + (ends[i] ?? "")).join("")
   const missing = add.filter(([key]) => !lastHead.has(key))
