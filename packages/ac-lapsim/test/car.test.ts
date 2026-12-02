@@ -63,8 +63,8 @@ describe("a car's gearing", () => {
       {
         kind: "sets",
         sets: [
-          { name: "ZF", ratios: [2.3, 1.8, 1.36] },
-          { name: "Getrag", ratios: [2.9, 1.8, 1.238] },
+          { name: "ZF", ratios: [2.3, 1.8, 1.36], setting: 0 },
+          { name: "Getrag", ratios: [2.9, 1.8, 1.238], setting: 1 },
         ],
         own: [2.9, 1.8, 1.238],
         default: 1,
@@ -109,7 +109,7 @@ describe("a car's gearing", () => {
       "[GEAR_SET_0]\nGEAR_1=2.9\nGEAR_2=1.8\nGEAR_3=1.238\nGEAR_4=1\n",
       {
         kind: "sets",
-        sets: [{ name: "GEAR_SET_0", ratios: [2.9, 1.8, 1.238] }],
+        sets: [{ name: "GEAR_SET_0", ratios: [2.9, 1.8, 1.238], setting: 0 }],
         own: [2.9, 1.8, 1.238],
         default: 0,
         snapped: false,

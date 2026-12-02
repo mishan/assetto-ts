@@ -34,6 +34,7 @@ export interface Plan {
   track: string
   /** setup.ini sections searched, as `Found.values`, plus FUEL for a race. */
   values: Record<string, number>
+  /** The gear set chosen, as setup.ini numbers it: GEAR_SET_n's n. */
   gearSet?: number
   ratios: Setup
   lapTime: number
@@ -81,7 +82,9 @@ export function plan(car: Car, track: LapTrack, trackName: string, o: PlanOption
     car: car.name,
     track: trackName,
     values: { ...found.values, ...race?.values },
-    ...(found.gearSet === undefined ? {} : { gearSet: found.gearSet }),
+    ...(found.gearSet === undefined || car.gears.kind !== "sets"
+      ? {}
+      : { gearSet: car.gears.sets[found.gearSet]!.setting }),
     ratios: found.setup,
     lapTime: found.lap.time,
     ...(found.towLap ? { towLapTime: found.towLap.time } : {}),
@@ -128,7 +131,8 @@ function fuelFor(car: Car, lap: Lap, towLap: Lap | undefined, o: PlanOptions) {
       range.min,
       range.min + Math.ceil((liters - range.min) / range.step - 1e-9) * range.step,
     )
-    values[range.setting] = Math.min(set, most)
+    // 12 digits: past them a sum of steps is float noise, 3.3000000000000003.
+    values[range.setting] = Number(Math.min(set, most).toPrecision(12))
   } else if (range) assumptions.push("no fuel: the tank holds less than the setup's least")
   return { fuel: { perLap, laps, liters }, values, assumptions }
 }
@@ -158,43 +162,59 @@ export function fileValues(p: Pick<Plan, "values" | "gearSet">): Record<string, 
  * A setup file: the driver's own `base`, with `values` (file keys) over it.
  * The game keeps whatever was loaded for any setting a file leaves out, so a
  * setup is only the same car every time it lists them all; the base does.
- * Every line not changed is kept as it is.
+ * Read as the game's ini reader does: names in any case, comments after `;`
+ * or `//`, the last of a repeated value counting. Every line not changed is
+ * kept as it is, line endings included.
  */
 export function mergeSetup(base: string, values: Record<string, number>): string {
-  const eol = base.includes("\r\n") ? "\r\n" : "\n"
-  const lines = base.split(/\r?\n/)
-  const left = new Map(Object.entries(values))
+  const given = new Map<string, string>()
+  for (const [key, value] of Object.entries(values)) {
+    if (!Number.isFinite(value)) throw new Error(`a setup can't hold ${key} = ${value}`)
+    // 12 digits: past them a sum of steps is float noise, 3.3000000000000003.
+    given.set(key.toUpperCase(), String(Number(value.toPrecision(12))))
+  }
+  const parts = base.split(/(\r\n|\n|\r)/)
+  const lines = parts.filter((_, i) => i % 2 === 0)
+  const ends = parts.filter((_, i) => i % 2 === 1)
+  const eol = ends[0] ?? "\n"
+  const code = (line: string) => {
+    let cut = line
+    for (const marker of [";", "//"]) {
+      const at = cut.indexOf(marker)
+      if (at >= 0) cut = cut.slice(0, at)
+    }
+    return cut.trim()
+  }
   let section: string | undefined
-  let valued = false
-  let headAt = -1
-  const out: string[] = []
-  // A section the base names without a VALUE gets one under its header.
-  const close = () => {
-    if (section !== undefined && !valued && left.has(section)) {
-      out.splice(headAt + 1, 0, `VALUE=${left.get(section)}`)
-      left.delete(section)
-    }
-  }
-  for (const line of lines) {
-    const head = /^\s*\[([^\]]+)\]\s*$/.exec(line)
+  const lastHead = new Map<string, number>()
+  const valued = new Set<string>()
+  for (const [i, line] of lines.entries()) {
+    const head = /^\[(.+)\]$/.exec(code(line))
     if (head) {
-      close()
-      section = head[1]!.trim()
-      valued = false
-      headAt = out.length
-    } else if (section !== undefined && /^\s*VALUE\s*=/i.test(line)) {
-      valued = true
-      if (left.has(section)) {
-        out.push(`VALUE=${left.get(section)}`)
-        left.delete(section)
-        continue
-      }
+      section = head[1]!.trim().toUpperCase()
+      lastHead.set(section, i)
+      continue
     }
-    out.push(line)
+    const set = /^(\s*VALUE\s*=\s*)(.*?)(\s*(?:;|\/\/).*)?$/i.exec(line)
+    if (section === undefined || !set || !given.has(section)) continue
+    lines[i] = `${set[1]}${given.get(section)}${set[3] ?? ""}`
+    valued.add(section)
   }
-  close()
-  let text = out.join(eol)
-  if (left.size > 0 && !text.endsWith(eol) && text !== "") text += eol
-  for (const [key, value] of left) text += `[${key}]${eol}VALUE=${value}${eol}`
+  if (!lastHead.has("CAR"))
+    throw new Error("the base has no [CAR] section, so it isn't a setup the game saved")
+  // A section named without a VALUE gets one under its last header; one the
+  // base lacks goes at the end.
+  const add = [...given].filter(([key]) => !valued.has(key))
+  for (const [key, value] of add
+    .filter(([key]) => lastHead.has(key))
+    .sort(([a], [b]) => lastHead.get(b)! - lastHead.get(a)!)) {
+    const at = lastHead.get(key)! + 1
+    lines.splice(at, 0, `VALUE=${value}`)
+    ends.splice(at - 1, 0, eol)
+  }
+  let text = lines.map((line, i) => line + (ends[i] ?? "")).join("")
+  const missing = add.filter(([key]) => !lastHead.has(key))
+  if (missing.length > 0 && text !== "" && !/[\r\n]$/.test(text)) text += eol
+  for (const [key, value] of missing) text += `[${key}]${eol}VALUE=${value}${eol}`
   return text
 }

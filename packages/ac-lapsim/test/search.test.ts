@@ -194,8 +194,8 @@ describe("searching a car's gearing", () => {
       gears: {
         kind: "sets",
         sets: [
-          { name: "short", ratios: [3, 2, 1.4] },
-          { name: "long", ratios: [2.8, 1.8, 1] },
+          { name: "short", ratios: [3, 2, 1.4], setting: 0 },
+          { name: "long", ratios: [2.8, 1.8, 1], setting: 1 },
         ],
         own: [3, 2, 1.4],
         default: 0,
@@ -220,7 +220,7 @@ describe("searching a car's gearing", () => {
       box({
         gears: {
           kind: "sets",
-          sets: list.map((ratios, i) => ({ name: `${i}`, ratios })),
+          sets: list.map((ratios, i) => ({ name: `${i}`, ratios, setting: i })),
           own: list[0]!,
           default: 0,
           snapped: false,
