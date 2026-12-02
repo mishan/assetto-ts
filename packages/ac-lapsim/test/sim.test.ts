@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest"
 
 import type { Car, Tire } from "../src/car.js"
-import { forces, ownSetup, type Setup, type SimOptions, shape, simulate } from "../src/sim.js"
+import {
+  forces,
+  ownSetup,
+  type Setup,
+  type SimOptions,
+  shape,
+  simulate,
+  wheelBraking,
+  braked,
+} from "../src/sim.js"
 import type { LapTrack, TrackPoint } from "../src/track.js"
 import { car, flat, oneGear, tire, track } from "./support/car.js"
 
@@ -1070,6 +1079,113 @@ function randomCase(seed: number): { c: Car; t: LapTrack } {
     t: track(points),
   }
 }
+
+describe("an axle braking without ABS, tire by tire", () => {
+  it.each([
+    // Alike, the two share the turn evenly to the end, and neither can turn alone.
+    [
+      "alike, to the grip their shares of the turn leave",
+      { inside: 2000, outside: 2000 },
+      0.6,
+      1600,
+      -1,
+    ],
+    // Braked to the inside's whole grip, the outside still turns the axle:
+    // 3000 x sqrt(1 - (1000 / 3000)^2) = 2828 of the 2000 asked. Alone, it
+    // brakes to 3000 x sqrt(1 - (2000 / 3000)^2).
+    [
+      "one lighter, to its whole grip, the other taking over the turn",
+      { inside: 1000, outside: 3000 },
+      0.5,
+      1000,
+      2236.068,
+    ],
+    // A lifted wheel locks at once; the other turns alone, braked to 3000 x sqrt(1 - 0.5^2).
+    ["one lifted, the other alone", { inside: 0, outside: 3000 }, 0.5, 0, 2598.076],
+  ])("brakes each wheel of a pair %s", (_, grip, use, held, locked) => {
+    const w = wheelBraking(grip, grip, use)
+    expect(w.held).toBeCloseTo(held, 2)
+    expect(w.locked).toBeCloseTo(locked, 2)
+  })
+
+  it.each([
+    ["in a turn, locking the light inside front", 1 / 40, 1, true],
+    ["in a turn, locking the light inside rear", 1 / 40, 0, true],
+    ["straight, never locking one alone", 0, 0.6, false],
+  ])("brakes %s", (_, curvature, frontShare, slides) => {
+    // High and narrow: braking through the arc for the hairpin, the inside
+    // tires carry little, and locking them is worth more than sparing them.
+    const t = track([
+      ...Array(16).fill({ ...flat, curvature: 1 / 10 }),
+      ...Array(150).fill({ ...flat, curvature }),
+    ])
+    const time = (falloff: number) =>
+      lap(
+        car(
+          {
+            cgHeight: 0.7,
+            brakes: { maxTorque: 3000, frontShare },
+            suspension: {
+              front: { track: 1.2, spring: 60_000, arb: 20_000, hubMass: 20 },
+              rear: { track: 1.2, spring: 60_000, arb: 10_000, hubMass: 20 },
+            },
+          },
+          { falloff },
+        ),
+        t,
+      ).time
+    if (slides) expect(time(0.95)).toBeLessThan(time(0.5))
+    else expect(time(0.95)).toBe(time(0.5))
+  })
+
+  it.each([
+    // The pair above, 1000 and 3000 of grip, half its cornering grip taken.
+    ["below the lighter tire's grip, both turning", 500, { force: 1000, turning: 2 }],
+    ["at the lighter tire's grip, the other turning", 1000, { force: 2000, turning: 1 }],
+    ["past it, the lighter sliding at 90%", 1500, { force: 2400, turning: 1 }],
+    ["as hard as the other turns alone", 2236.068, { force: 3136.068, turning: 0 }],
+    ["harder than that", 2500, undefined],
+  ])("brakes an axle %s", (_, b, expected) => {
+    const w = { weaker: 1000, stronger: 3000, held: 1000, locked: 2236.068 }
+    expect(braked(w, 0.9, b)).toEqual(expected)
+  })
+
+  it("brakes an axle held back by the turn with both tires at their grip, and no harder", () => {
+    const w = { weaker: 1000, stronger: 3000, held: 900, locked: -1 }
+    expect([braked(w, 0.9, 900), braked(w, 0.9, 950)]).toEqual([
+      { force: 1800, turning: 0 },
+      undefined,
+    ])
+  })
+
+  it("brakes each wheel as hard as the pair can while still turning, and no harder", () => {
+    const r = random(7)
+    let limited = 0
+    for (let k = 0; k < 2000; k++) {
+      const along = { inside: 4000 * r(), outside: 4000 * r() }
+      const across = {
+        inside: along.inside * (0.8 + 0.4 * r()),
+        outside: along.outside * (0.8 + 0.4 * r()),
+      }
+      const use = r()
+      const turn = use * (across.inside + across.outside)
+      const w = wheelBraking(along, across, use)
+      const weaker = Math.min(along.inside, along.outside)
+      const holds = (b: number) =>
+        across.inside * Math.sqrt(1 - (b / along.inside) ** 2) +
+        across.outside * Math.sqrt(1 - (b / along.outside) ** 2)
+      // No less than equal shares of the turn allow, and no more than the weaker's grip.
+      expect(w.held).toBeGreaterThanOrEqual(weaker * Math.sqrt(1 - use * use) * (1 - 1e-9))
+      expect(w.held).toBeLessThanOrEqual(weaker)
+      // Short of the weaker's grip only where the turn sets it: there, exactly.
+      if (w.held < weaker * (1 - 1e-9)) {
+        limited++
+        expect(holds(w.held) / turn).toBeCloseTo(1, 6)
+      } else expect(holds(weaker)).toBeGreaterThanOrEqual(turn * (1 - 1e-9))
+    }
+    expect(limited).toBeGreaterThan(200)
+  })
+})
 
 describe("every lap, over random cars and tracks", () => {
   const seeds = Array.from({ length: 40 }, (_, i) => i + 1)
