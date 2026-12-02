@@ -124,6 +124,8 @@ export interface Suspension {
   arb: number
   /** Each wheel's hub, kg, that rolls with the wheel and not the body (`HUB_MASS`). */
   hubMass: number
+  /** m above the ground, at rest: from the arms' points, or a solid axle's links. */
+  rollCenter: number
 }
 
 export interface Car {
@@ -245,6 +247,14 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
     if (!Number.isFinite(v)) fail(`${file} has no usable ${section}.${key}`)
     if (!clean(raw!, v)) warn(`${file} ${section}.${key} is "${raw}"; read as ${v}`)
     return v
+  }
+  const point = (file: string, section: string, key: string): Point => {
+    const raw = (str(file, section, key) ?? "").split(",")
+    const v = raw.map(atof)
+    if (v.length !== 3 || !v.every(Number.isFinite)) fail(`${file} has no usable ${section}.${key}`)
+    if (!v.every((x, i) => clean(raw[i]!, x)))
+      warn(`${file} ${section}.${key} is "${raw.join(",")}"; read as ${v.join(",")}`)
+    return v as Point
   }
   const sections = (file: string, pattern: RegExp) =>
     [...ini(file).parsed.keys()].filter((s) => pattern.test(s))
@@ -413,15 +423,10 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
       return num("aero.ini", s, key)
     }
     const setting = range(s)
-    const raw = (str("aero.ini", s, "POSITION") ?? "").split(",")
-    const position = raw.map(atof)
-    if (position.length !== 3 || !position.every(Number.isFinite))
-      fail(`aero.ini has no usable ${s}.POSITION`)
-    if (!position.every((v, i) => clean(raw[i]!, v)))
-      warn(`aero.ini ${s}.POSITION is "${raw.join(",")}"; read as ${position.join(",")}`)
+    const position = point("aero.ini", s, "POSITION")
     return {
       name: str("aero.ini", s, "NAME") ?? s,
-      position: position as [number, number, number],
+      position,
       chord: num("aero.ini", s, "CHORD"),
       span: num("aero.ini", s, "SPAN"),
       angle: num("aero.ini", s, "ANGLE"),
@@ -455,14 +460,56 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
     gamma: num("engine.ini", s, "GAMMA"),
   }))
 
-  const suspension = (axle: "FRONT" | "REAR"): Suspension => {
+  // Points are from the wheel's center: x toward the car's middle, y up, z ahead.
+  const at = (key: string, axle: string) => point("suspensions.ini", axle, key)
+  // An arm in front view: from its pivots' axis, where it passes the outer joint, to that joint.
+  const arm = (axle: string, which: "TOP" | "BOTTOM"): Line => {
+    const outer = at(`WBTYRE_${which}`, axle)
+    const [f, r] = [at(`WBCAR_${which}_FRONT`, axle), at(`WBCAR_${which}_REAR`, axle)]
+    const t = f[2] === r[2] ? 0.5 : (outer[2] - f[2]) / (r[2] - f[2])
+    const inner: Xy = [f[0] + t * (r[0] - f[0]), f[1] + t * (r[1] - f[1])]
+    return { at: inner, dir: [outer[0] - inner[0], outer[1] - inner[1]] }
+  }
+  const rollCenterOf = (axle: "FRONT" | "REAR", radius: number, track: number): number => {
+    const type = str("suspensions.ini", axle, "TYPE")
+    let h: number
+    if (type === "DWB") h = rollCenter(arm(axle, "BOTTOM"), arm(axle, "TOP"), radius, track)
+    else if (type === "STRUT") {
+      // The strut's top turns about its mount, across the strut.
+      const [top, foot] = [at("STRUT_CAR", axle), at("STRUT_TYRE", axle)]
+      const across: Line = { at: [top[0], top[1]], dir: [top[1] - foot[1], foot[0] - top[0]] }
+      h = rollCenter(arm(axle, "BOTTOM"), across, radius, track)
+    } else if (type === "AXLE" && axle === "REAR") {
+      // Points from the axle's center, x across the car. A link angled in
+      // locates it sideways (a Panhard rod, a Watt's link, an A-arm), at its
+      // height in the middle; trailing links barely angle in. With none, leaf
+      // springs do, at about the axle's own height.
+      const count = num("suspensions.ini", "AXLE", "LINK_COUNT")
+      if (!(Number.isInteger(count) && count >= 0))
+        fail(`suspensions.ini has an AXLE.LINK_COUNT of ${count}`)
+      const heights: number[] = []
+      for (let i = 0; i < count; i++) {
+        const [c, a] = [at(`J${i}_CAR`, "AXLE"), at(`J${i}_AXLE`, "AXLE")]
+        if (2 * Math.abs(a[0] - c[0]) > Math.abs(a[2] - c[2]))
+          heights.push(c[1] - (c[0] * (a[1] - c[1])) / (a[0] - c[0]))
+      }
+      h = radius + (heights.length ? heights.reduce((x, y) => x + y) / heights.length : 0)
+    } else return fail(`suspensions.ini has a ${axle}.TYPE of ${type}`)
+    // The library's run from -0.16 m to 0.27 m; past half the track, the points are wrong.
+    if (!(Math.abs(h) <= track / 2))
+      fail(`suspensions.ini ${axle} has arms that give no roll center within half its track`)
+    return h
+  }
+  const suspension = (axle: "FRONT" | "REAR", radius: number): Suspension => {
+    const track = num("suspensions.ini", axle, "TRACK")
+    if (!(track > 0)) fail(`suspensions.ini has a ${axle}.TRACK of ${track}`)
     const s = {
-      track: num("suspensions.ini", axle, "TRACK"),
+      track,
       spring: num("suspensions.ini", axle, "SPRING_RATE"),
       arb: num("suspensions.ini", "ARB", axle),
       hubMass: num("suspensions.ini", axle, "HUB_MASS"),
+      rollCenter: rollCenterOf(axle, radius, track),
     }
-    if (!(s.track > 0)) fail(`suspensions.ini has a ${axle}.TRACK of ${s.track}`)
     if (!(s.spring >= 0 && s.arb >= 0 && s.hubMass >= 0))
       fail(`suspensions.ini has a ${axle} spring, bar or hub mass below none`)
     return s
@@ -475,7 +522,10 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
     if (!(t.falloff > 0 && t.falloff <= 1))
       fail(`tyres.ini has a ${axle} tire with a FALLOFF_LEVEL of ${t.falloff}`)
   }
-  const axles = { front: suspension("FRONT"), rear: suspension("REAR") }
+  const axles = {
+    front: suspension("FRONT", tires.front.radius),
+    rear: suspension("REAR", tires.rear.radius),
+  }
   // Nothing then holds the body against roll, or nothing rolls.
   if (axles.front.spring + axles.front.arb + axles.rear.spring + axles.rear.arb === 0)
     fail("suspensions.ini has no spring or bar at either end")
@@ -594,6 +644,27 @@ function atof(text: string | undefined): number {
 /** `text` is `value` and nothing else, so reading it took no guess. */
 function clean(text: string, value: number): boolean {
   return Number(text.trim()) === value
+}
+
+type Point = [number, number, number]
+type Xy = [number, number]
+interface Line {
+  at: Xy
+  dir: Xy
+}
+
+/**
+ * m above the ground: where the line from the contact patch through the arms'
+ * instant center crosses the car's middle, in front view.
+ */
+function rollCenter(a: Line, b: Line, radius: number, track: number): number {
+  const cross = a.dir[0] * b.dir[1] - a.dir[1] * b.dir[0]
+  // Parallel arms meet at infinity, along them.
+  if (Math.abs(cross) <= 1e-12 * Math.hypot(...a.dir) * Math.hypot(...b.dir))
+    return (track / 2) * (a.dir[1] / a.dir[0])
+  const s = ((b.at[0] - a.at[0]) * b.dir[1] - (b.at[1] - a.at[1]) * b.dir[0]) / cross
+  const [x, y] = [a.at[0] + s * a.dir[0], a.at[1] + s * a.dir[1]]
+  return ((track / 2) * (y + radius)) / x
 }
 
 function reason(e: unknown): string {

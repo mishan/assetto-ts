@@ -114,7 +114,7 @@ export function shape(p: TrackPoint): Shape {
 const ellipse = (capacity: number, use: number) =>
   capacity * Math.sqrt(Math.max(0, 1 - Math.min(1, use) ** 2))
 
-/** A tire pair's grip, N, the more loaded tire outside the turn. */
+/** A tire pair's grip, N, outside and inside the turn. */
 export interface Pair {
   outside: number
   inside: number
@@ -235,9 +235,10 @@ export function forces(car: Car, setup: Setup, o: SimOptions = {}) {
     return grip * (table ? lut(table, fz) : ref * (fz / t.fz0) ** (exp - 1))
   }
 
-  // Lateral load transfer, with the roll centers at the ground. The hubs'
-  // mass rolls with the wheels, its moment straight onto the tires; the
-  // body's splits between the axles by their roll stiffness.
+  // Lateral load transfer. The hubs' mass rolls with the wheels, its moment
+  // straight onto the tires. The body's moment about its roll axis splits
+  // between the axles by their roll stiffness; what lies below the axis goes
+  // through the arms, to each axle by its share of the body's weight.
   const { front: sf, rear: sr } = car.suspension
   const hubs = { front: 2 * sf.hubMass, rear: 2 * sr.hubMass }
   const sprung = m - hubs.front - hubs.rear
@@ -247,6 +248,8 @@ export function forces(car: Car, setup: Setup, o: SimOptions = {}) {
     (m * car.cgHeight - hubs.front * car.tires.front.radius - hubs.rear * car.tires.rear.radius) /
       sprung,
   )
+  const bodyFront = (m * car.frontWeight - hubs.front) / sprung
+  const axis = bodyFront * sf.rollCenter + (1 - bodyFront) * sr.rollCenter
   /** N m a radian: springs and bar together, in series with the tires. */
   const stiffness = (s: Suspension, t: Tire) => {
     const body = (s.spring / 2 + s.arb) * s.track ** 2
@@ -256,26 +259,33 @@ export function forces(car: Car, setup: Setup, o: SimOptions = {}) {
   const kf = stiffness(sf, car.tires.front)
   const kr = stiffness(sr, car.tires.rear)
   /**
-   * Load each axle's outside tire gains, and its inside loses, turning at
-   * `lateral` with `front` and `rear` on each tire. An axle whose inside
-   * tire lifts takes no more: the rest of the roll goes to the other.
+   * Load each axle's outside tire gains, and its inside loses (or the other way when negative), turning at
+   * `lateral` with `front` and `rear` on each tire. An axle with a tire
+   * lifted takes no more: the rest of the roll goes to the other. With the
+   * roll axis above the body's weight, the tire that lifts is the outside.
    */
   const transfer = (front: number, rear: number, lateral: number) => {
     const a = Math.abs(lateral)
+    const roll = sprung * a * (sprungHeight - axis)
     let f =
-      (sprung * a * sprungHeight * (kf / (kf + kr)) + hubs.front * a * car.tires.front.radius) /
+      (roll * (kf / (kf + kr)) +
+        sprung * a * bodyFront * sf.rollCenter +
+        hubs.front * a * car.tires.front.radius) /
       sf.track
     let r =
-      (sprung * a * sprungHeight * (kr / (kf + kr)) + hubs.rear * a * car.tires.rear.radius) /
+      (roll * (kr / (kf + kr)) +
+        sprung * a * (1 - bodyFront) * sr.rollCenter +
+        hubs.rear * a * car.tires.rear.radius) /
       sr.track
-    if (f > front && r <= rear) {
-      r = Math.min(rear, r + ((f - front) * sf.track) / sr.track)
-      f = front
-    } else if (r > rear && f <= front) {
-      f = Math.min(front, f + ((r - rear) * sr.track) / sf.track)
-      r = rear
+    const lift = (x: number, load: number) => Math.max(-load, Math.min(load, x))
+    if (lift(f, front) !== f && lift(r, rear) === r) {
+      r = lift(r + ((f - lift(f, front)) * sf.track) / sr.track, rear)
+      f = lift(f, front)
+    } else if (lift(r, rear) !== r && lift(f, front) === f) {
+      f = lift(f + ((r - lift(r, rear)) * sr.track) / sf.track, front)
+      r = lift(r, rear)
     }
-    return { front: Math.min(f, front), rear: Math.min(r, rear) }
+    return { front: lift(f, front), rear: lift(r, rear) }
   }
   /**
    * A tire's grip force by its load, sideways or along: `mu` x load, with

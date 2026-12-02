@@ -152,13 +152,67 @@ describe("a car's data", () => {
     ])
     expect([car.suspension, car.tires.rear.rate, car.tires.rear.falloff]).toEqual([
       {
-        front: { track: 1.48, spring: 90000, arb: 25000, hubMass: 24 },
-        rear: { track: 1.46, spring: 70000, arb: 8000, hubMass: 22 },
+        // 0.74 m x 0.225 m / 1.6 m, and 0.73 m x 0.225 m / 3.8 m.
+        front: {
+          track: 1.48,
+          spring: 90000,
+          arb: 25000,
+          hubMass: 24,
+          rollCenter: expect.closeTo(0.1040625, 9),
+        },
+        rear: {
+          track: 1.46,
+          spring: 70000,
+          arb: 8000,
+          hubMass: 22,
+          rollCenter: expect.closeTo(0.0432237, 6),
+        },
       },
       244669,
       0.85,
     ])
     expect(car.warnings).toEqual([])
+  })
+
+  /** The rear's TYPE and points swapped for `rear`, and an [AXLE] section added. */
+  const rearAs = (rear: string, axle = "") => ({
+    "suspensions.ini": `${CAR["suspensions.ini"]!.replace(/\[REAR\][\s\S]*$/, "")}[REAR]\nBASEY=-0.130\nTRACK=1.46\nSPRING_RATE=70000\nHUB_MASS=22\n${rear}\n${axle ? `[AXLE]\n${axle}\n` : ""}`,
+  })
+  it.each([
+    [
+      "parallel arms, a tenth down toward the middle, below the ground by half the track's tenth",
+      rearAs(
+        "TYPE=DWB\nWBCAR_TOP_FRONT=0.5,0.16,0.2\nWBCAR_TOP_REAR=0.5,0.16,-0.2\nWBTYRE_TOP=0.1,0.2,0\n" +
+          "WBCAR_BOTTOM_FRONT=0.5,-0.14,0.2\nWBCAR_BOTTOM_REAR=0.5,-0.14,-0.2\nWBTYRE_BOTTOM=0.1,-0.1,0",
+      ),
+      -0.073,
+    ],
+    [
+      "a solid axle on a Panhard rod, at the rod's height in the middle",
+      rearAs(
+        "TYPE=AXLE",
+        "LINK_COUNT=2\nJ0_CAR=0.5,-0.1,0.5\nJ0_AXLE=0.5,-0.1,0\nJ1_CAR=-0.5,0,0\nJ1_AXLE=0.3,0.1,0",
+      ),
+      0.325 + 0.0625,
+    ],
+    [
+      "a solid axle on a narrow A-arm, at its apex",
+      rearAs(
+        "TYPE=AXLE",
+        "LINK_COUNT=2\nJ0_CAR=0.4,0.3,0.5\nJ0_AXLE=0,0.3,0\nJ1_CAR=-0.4,0.3,0.5\nJ1_AXLE=0,0.3,0",
+      ),
+      0.325 + 0.3,
+    ],
+    [
+      "a solid axle on leaf springs, at the axle",
+      rearAs(
+        "TYPE=AXLE",
+        "LINK_COUNT=1\nJ0_CAR=0.5,-0.1,0.5\nJ0_AXLE=0.5,-0.1,0\nJ1_CAR=-0.5,0,0\nJ1_AXLE=0.5,0.1,0",
+      ),
+      0.325,
+    ],
+  ])("puts the roll center of %s", (_, over, height) => {
+    expect(read(over).suspension.rear.rollCenter).toBeCloseTo(height, 9)
   })
 
   it.each([
@@ -421,6 +475,44 @@ describe("a car's data", () => {
       "a brake torque below none",
       { "brakes.ini": CAR["brakes.ini"]!.replace("MAX_TORQUE=2250", "MAX_TORQUE=-5") },
       /brakes\.ini has a MAX_TORQUE of -5/,
+    ],
+    [
+      "a suspension it doesn't know",
+      rearAs("TYPE=MAGIC"),
+      /suspensions\.ini has a REAR\.TYPE of MAGIC/,
+    ],
+    [
+      "a solid axle at the front",
+      {
+        "suspensions.ini": `${CAR["suspensions.ini"]!.replace("[FRONT]\nTYPE=DWB", "[FRONT]\nTYPE=AXLE")}[AXLE]\nLINK_COUNT=0\n`,
+      },
+      /suspensions\.ini has a FRONT\.TYPE of AXLE/,
+    ],
+    [
+      "a count of links that isn't one",
+      rearAs("TYPE=AXLE", "LINK_COUNT=2.5"),
+      /suspensions\.ini has an AXLE\.LINK_COUNT of 2\.5/,
+    ],
+    [
+      "arms meeting just inside the wheel",
+      rearAs(
+        "TYPE=DWB\nWBCAR_TOP_FRONT=0.11,0.1,0.2\nWBCAR_TOP_REAR=0.11,0.1,-0.2\nWBTYRE_TOP=0.1,0.2,0\n" +
+          "WBCAR_BOTTOM_FRONT=0.5,-0.1,0.2\nWBCAR_BOTTOM_REAR=0.5,-0.1,-0.2\nWBTYRE_BOTTOM=0.1,-0.1,0",
+      ),
+      /suspensions\.ini REAR has arms that give no roll center within half its track/,
+    ],
+    [
+      "a strut without its top",
+      { "suspensions.ini": CAR["suspensions.ini"]!.replace("STRUT_CAR=0.2,0.5,0", "") },
+      /suspensions\.ini has no usable REAR\.STRUT_CAR/,
+    ],
+    [
+      "upright arms, that meet nowhere a roll center can be",
+      rearAs(
+        "TYPE=DWB\nWBCAR_TOP_FRONT=0.1,0.3,0.2\nWBCAR_TOP_REAR=0.1,0.3,-0.2\nWBTYRE_TOP=0.1,0.2,0\n" +
+          "WBCAR_BOTTOM_FRONT=0.1,-0.2,0.2\nWBCAR_BOTTOM_REAR=0.1,-0.2,-0.2\nWBTYRE_BOTTOM=0.1,-0.1,0",
+      ),
+      /suspensions\.ini REAR has arms that give no roll center within half its track/,
     ],
     [
       "a track of none",
