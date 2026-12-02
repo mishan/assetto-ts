@@ -170,9 +170,12 @@ export function forces(car: Car, setup: Setup, o: SimOptions = {}) {
   const { front: sf, rear: sr } = car.suspension
   const hubs = { front: 2 * sf.hubMass, rear: 2 * sr.hubMass }
   const sprung = m - hubs.front - hubs.rear
-  const sprungHeight =
+  // A center of gravity set below the hubs leaves no body above them to roll.
+  const sprungHeight = Math.max(
+    0,
     (m * car.cgHeight - hubs.front * car.tires.front.radius - hubs.rear * car.tires.rear.radius) /
-    sprung
+      sprung,
+  )
   /** N m a radian: springs and bar together, in series with the tires. */
   const stiffness = (s: Suspension, t: Tire) => {
     const body = (s.spring / 2 + s.arb) * s.track ** 2

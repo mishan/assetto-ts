@@ -469,6 +469,19 @@ describe("a lap, against what can be worked out by hand", () => {
       },
     )
 
+    it("never loads a tire below none, though the center of gravity is set below the hubs", () => {
+      const c = car({ wings: [], cgHeight: 0, frontWeight: 0.3 })
+      const f = forces(c, ownSetup(c))
+      for (const normal of [G, 0.001]) {
+        const [front, rear] = f.loads(0, normal, 0)
+        const d = f.transfer(front, rear, 10)
+        expect(d.front).toBeGreaterThanOrEqual(0)
+        expect(d.rear).toBeGreaterThanOrEqual(0)
+        expect(d.front).toBeLessThanOrEqual(front)
+        expect(d.rear).toBeLessThanOrEqual(rear)
+      }
+    })
+
     it("corners slower on tires that lose grip with load than with all four evenly loaded", () => {
       const c = car({ wings: [] }, { lsExpY: 0.8, fz0: 3000 })
       const strong = { ...c, engine: { ...c.engine, torque: { x: [0, 10000], y: [2000, 2000] } } }
