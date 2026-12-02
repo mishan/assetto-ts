@@ -314,7 +314,9 @@ describe("searching a car's wings", () => {
         {
           ...car().wings[0]!,
           name: "REAR",
-          position: [0, 0.5, -1.8],
+          // At the center of gravity, so it loads both axles alike: behind the
+          // rear, it lifts the front, and the front then limits every corner.
+          position: [0, 0.5, 0],
           angle: 5,
           clGain: 1,
           cdGain: 1,

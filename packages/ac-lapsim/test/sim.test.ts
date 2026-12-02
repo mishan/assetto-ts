@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest"
 import type { Car, Tire } from "../src/car.js"
 import { forces, ownSetup, type Setup, type SimOptions, simulate } from "../src/sim.js"
 import type { LapTrack, TrackPoint } from "../src/track.js"
-import { car, flat, oneGear, track } from "./support/car.js"
+import { car, flat, oneGear, tire, track } from "./support/car.js"
 
 const G = 9.81
 
@@ -244,6 +244,75 @@ describe("a lap, against what can be worked out by hand", () => {
       const use = (v * v * t.points[i]!.curvature) / (1.2 * G)
       expect(a).toBeCloseTo(1.2 * G * 0.6 * Math.sqrt(1 - use * use), 1)
     }
+  })
+
+  describe("with grip that differs front to rear, each axle against its own share of the turn", () => {
+    // 70% of the weight on whichever axle has the weaker tires: 1.0 against 1.5.
+    const uneven = (drive: Car["drive"], weakFront: boolean) =>
+      car({
+        drive,
+        wings: [],
+        cgHeight: 0,
+        frontWeight: weakFront ? 0.7 : 0.3,
+        brakes: { maxTorque: 1e5, frontShare: 0.5 },
+        abs: true,
+        engine: {
+          torque: { x: [0, 20000], y: [2000, 2000] },
+          limiter: 20000,
+          idle: 0,
+          inertia: 0,
+          turbos: [],
+        },
+        tires: {
+          front: tire({ dxRef: weakFront ? 1 : 1.5, dyRef: weakFront ? 1 : 1.5 }),
+          rear: tire({ dxRef: weakFront ? 1.5 : 1, dyRef: weakFront ? 1.5 : 1 }),
+        },
+      })
+
+    it.each([
+      ["the front", true],
+      ["the rear", false],
+    ])("takes a corner no faster than %s, the weaker axle, holds its share", (_, weakFront) => {
+      for (const v of lap(uneven("RWD", weakFront), circle(50)).speed)
+        expect(v).toBeCloseTo(Math.sqrt(1 * G * 50), 2)
+    })
+
+    // The stronger axle takes 30% of the turn on 1.5 grip where 1.0 is the limit: two thirds of its grip.
+    const leftover = 1.5 * 1000 * G * 0.3 * Math.sqrt(1 - (1 / 1.5) ** 2)
+    it.each([
+      ["front-drive car with the weaker rear", "FWD", false, leftover],
+      ["rear-drive car with the weaker front", "RWD", true, leftover],
+      ["front-drive car with the weaker front", "FWD", true, 0],
+      ["rear-drive car with the weaker rear", "RWD", false, 0],
+    ] as const)(
+      "drives a %s with what its own axle has left from the turn",
+      (_, drive, weakFront, expected) => {
+        for (const x of lap(uneven(drive, weakFront), circle(50)).traction)
+          expect(x).toBeCloseTo(expected, 1)
+      },
+    )
+
+    it("brakes with what each axle has left over from its own share of the turn", () => {
+      // Along a 200 m radius into a tight one, with ABS and brakes to spare.
+      const t = track([
+        ...Array(300).fill({ ...flat, curvature: 1 / 200 }),
+        ...Array(30).fill({ ...flat, curvature: 1 / 20 }),
+      ])
+      const { speed } = lap(uneven("RWD", true), t)
+      const slowing = speed.flatMap((v, i) => {
+        const next = speed[i + 1]
+        return next !== undefined && next < v - 1e-9 && i < 299
+          ? [{ v: next, d: (v * v - next * next) / 4 }]
+          : []
+      })
+      expect(slowing.length).toBeGreaterThan(20)
+      for (const { v, d } of slowing.slice(1)) {
+        const turn = (v * v) / 200 / G
+        const front = 1 * 0.7 * Math.sqrt(1 - (turn / 1) ** 2)
+        const rear = 1.5 * 0.3 * Math.sqrt(1 - (turn / 1.5) ** 2)
+        expect(d / (G * (front + rear))).toBeCloseTo(1, 2)
+      }
+    })
   })
 
   it("pays the tires' slip angle as drag on a steady corner", () => {

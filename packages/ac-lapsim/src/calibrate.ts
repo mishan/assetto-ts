@@ -183,8 +183,11 @@ export function calibrate(
     const { lateral, normal } = f.need(p, speed)
     if (Math.abs(lateral) < TURNING) return 0
     const [front, rear] = f.loads(speed, normal, 0)
-    const capacity = f.lateralCapacity(front, rear, speed)
-    return capacity > 0 ? (f.m * Math.abs(lateral)) / capacity : 0
+    const used = f.axleUse(front, rear, lateral, speed)
+    const use = Math.max(used.front, used.rear)
+    // An axle the model leaves no grip, as a wing lifting it can, says nothing
+    // of how much the real car's turn took there.
+    return Number.isFinite(use) ? use : 0
   }
 
   /** Each slowest point of a turn, and the most of the tires' cornering grip the turn took near it. */
