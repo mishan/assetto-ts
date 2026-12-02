@@ -384,7 +384,7 @@ describe("a lap, against what can be worked out by hand", () => {
     const seeds = Array.from({ length: 40 }, (_, i) => i + 1)
 
     it.each(seeds)(
-      "seed %d: moves the whole roll moment, m a h, until a wheel lifts, then the rest to the other axle",
+      "seed %d: moves the whole roll moment, m a h, wherever the two axles can carry it",
       (seed) => {
         const r = random(seed)
         const drawn = randomCar(r)
@@ -397,14 +397,13 @@ describe("a lap, against what can be worked out by hand", () => {
         const t = { front: c.suspension.front.track, rear: c.suspension.rear.track }
         for (const g of [0.3, 0.8, 1.5, 3, 10]) {
           const d = f.transfer(front, rear, g * G * (r() < 0.5 ? -1 : 1))
-          const lifted = {
-            front: Math.abs(d.front) >= front * (1 - 1e-12),
-            rear: Math.abs(d.rear) >= rear * (1 - 1e-12),
-          }
-          if (lifted.front) expect(Math.abs(d.front)).toBe(front)
-          if (lifted.rear) expect(Math.abs(d.rear)).toBe(rear)
-          if (lifted.front && lifted.rear) continue
-          expect(d.front * t.front + d.rear * t.rear).toBeCloseTo(f.m * g * G * c.cgHeight, 6)
+          const moment = f.m * g * G * c.cgHeight
+          const most = front * t.front + rear * t.rear
+          expect(Math.abs(d.front)).toBeLessThanOrEqual(front)
+          expect(Math.abs(d.rear)).toBeLessThanOrEqual(rear)
+          if (moment <= most * (1 - 1e-9)) {
+            expect(d.front * t.front + d.rear * t.rear).toBeCloseTo(moment, 6)
+          } else expect(d).toEqual({ front, rear })
         }
       },
     )
@@ -511,6 +510,28 @@ describe("a lap, against what can be worked out by hand", () => {
         }
       },
     )
+
+    it("carries the whole roll moment when the axles would overflow opposite ways, as both together can", () => {
+      // The roll axis far above the weight pushes the front's transfer
+      // inward past its load and the rear's outward past its.
+      const level = car().suspension
+      const c = car({
+        wings: [],
+        cgHeight: 0.2,
+        frontWeight: 0.5,
+        suspension: {
+          front: { ...level.front, rollCenter: -0.2 },
+          rear: { ...level.rear, rollCenter: 1 },
+        },
+      })
+      const f = forces(c, ownSetup(c))
+      const [front, rear] = f.loads(0, G, 0)
+      const d = f.transfer(front, rear, 30)
+      expect(d.rear).toBe(rear)
+      expect(Math.abs(d.front)).toBeLessThanOrEqual(front)
+      expect(Math.abs(d.rear)).toBeLessThanOrEqual(rear)
+      expect(d.front * 1.5 + d.rear * 1.5).toBeCloseTo(f.m * 30 * 0.2, 6)
+    })
 
     it("corners slower on tires that lose grip with load than with all four evenly loaded", () => {
       const c = car({ wings: [] }, { lsExpY: 0.8, fz0: 3000 })

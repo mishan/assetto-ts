@@ -278,14 +278,15 @@ export function forces(car: Car, setup: Setup, o: SimOptions = {}) {
         hubs.rear * a * car.tires.rear.radius) /
       sr.track
     const lift = (x: number, load: number) => Math.max(-load, Math.min(load, x))
-    if (lift(f, front) !== f && lift(r, rear) === r) {
-      r = lift(r + ((f - lift(f, front)) * sf.track) / sr.track, rear)
-      f = lift(f, front)
-    } else if (lift(r, rear) !== r && lift(f, front) === f) {
-      f = lift(f + ((r - lift(r, rear)) * sr.track) / sf.track, front)
-      r = lift(r, rear)
-    }
-    return { front: lift(f, front), rear: lift(r, rear) }
+    // What one axle can't carry goes to the other, and what that one then
+    // can't goes back: the moment is kept whenever the two together can.
+    let spill = f - lift(f, front)
+    f = lift(f, front)
+    r += (spill * sf.track) / sr.track
+    spill = r - lift(r, rear)
+    r = lift(r, rear)
+    f = lift(f + (spill * sr.track) / sf.track, front)
+    return { front: f, rear: r }
   }
   /**
    * A tire's grip force by its load, sideways or along: `mu` x load, with
