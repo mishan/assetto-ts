@@ -195,9 +195,10 @@ export function mergeSetup(base: string, values: Record<string, number>): string
       lastHead.set(section, i)
       continue
     }
-    const set = /^(\s*VALUE\s*=\s*)(.*?)(\s*(?:;|\/\/).*)?$/i.exec(line)
-    if (section === undefined || !set || !given.has(section)) continue
-    lines[i] = `${set[1]}${given.get(section)}${set[3] ?? ""}`
+    if (section === undefined || !given.has(section)) continue
+    const set = valueLine(line)
+    if (!set) continue
+    lines[i] = `${set.before}${given.get(section)}${set.after}`
     valued.add(section)
   }
   if (!lastHead.has("CAR"))
@@ -217,4 +218,23 @@ export function mergeSetup(base: string, values: Record<string, number>): string
   if (missing.length > 0 && text !== "" && !/[\r\n]$/.test(text)) text += eol
   for (const [key, value] of missing) text += `[${key}]${eol}VALUE=${value}${eol}`
   return text
+}
+
+/**
+ * A `VALUE=` line split around its value, keeping the spacing and any comment
+ * on either side. Read by position: a regex for it backtracks quadratically on
+ * a long run of spaces inside the value.
+ */
+function valueLine(line: string): { before: string; after: string } | undefined {
+  const eq = line.indexOf("=")
+  if (eq < 0 || line.slice(0, eq).trim().toUpperCase() !== "VALUE") return undefined
+  let end = line.length
+  for (const marker of [";", "//"]) {
+    const at = line.indexOf(marker, eq + 1)
+    if (at >= 0 && at < end) end = at
+  }
+  const value = line.slice(eq + 1, end)
+  const lead = value.length - value.trimStart().length
+  const trail = value.trim() === "" ? 0 : value.length - value.trimEnd().length
+  return { before: line.slice(0, eq + 1 + lead), after: line.slice(end - trail) }
 }

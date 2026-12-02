@@ -117,6 +117,15 @@ describe("a setup written over the driver's own", () => {
     expect(() => mergeSetup(base, values)).toThrow(message)
   })
 
+  it("reads a VALUE line with a long run of spaces inside quickly, as a base from anyone's disk may hold", () => {
+    // A value read by a backtracking regex took 5 s on 80,000 spaces, growing as their square.
+    const base = `[CAR]\nMODEL=x\n[FUEL]\nvalue=a${" ".repeat(50_000)}b ; mine\n`
+    const t0 = performance.now()
+    const merged = mergeSetup(base, { FUEL: 30 })
+    expect(performance.now() - t0).toBeLessThan(500)
+    expect(merged).toBe("[CAR]\nMODEL=x\n[FUEL]\nvalue=30 ; mine\n")
+  })
+
   it("writes a value a sum of steps left float noise on as the step meant it", () => {
     expect(mergeSetup("[CAR]\nMODEL=x\n", { FUEL: 1 + 23 * 0.1 })).toBe(
       "[CAR]\nMODEL=x\n[FUEL]\nVALUE=3.3\n",
