@@ -54,6 +54,8 @@ export interface Range {
 export interface GearSet {
   name: string
   ratios: number[]
+  /** n of its setup.ini GEAR_SET_n, which a setup file's GEARSET names it by. */
+  setting: number
 }
 
 /** Each gear chosen on its own, or a whole gearbox chosen from named sets. */
@@ -287,6 +289,7 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Uint8Array
       sets.push({
         name: str("setup.ini", s, "NAME") ?? s,
         ratios: own.map((_, g) => num("setup.ini", s, `GEAR_${g + 1}`)),
+        setting: Number(s.slice("GEAR_SET_".length)),
       })
     }
   }

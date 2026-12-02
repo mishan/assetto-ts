@@ -90,6 +90,18 @@ describe("the command line", () => {
     expect(doubled.fuel.perLap).toBeCloseTo(2 * plain.fuel.perLap, 6)
   })
 
+  it("sets fuel in tenths as tenths, without a sum of steps' float noise", async () => {
+    const tenths = await carFolder("tenths", {
+      "setup.ini": CAR["setup.ini"]!.replace(
+        "[FUEL]\nMIN=1\nMAX=60\nSTEP=1",
+        "[FUEL]\nMIN=1\nMAX=60\nSTEP=0.1",
+      ),
+    })
+    // Three laps' fuel came to 1 + 23 steps of 0.1, printed as 3.3000000000000003.
+    const out = await run("--car", tenths, "--track", layout, "--race-laps", "3")
+    expect(out.out).toMatch(/"FUEL": \d+(\.\d)?,?\n/)
+  })
+
   it("counts a timed race's laps through the one the clock ends in, at its faster lap, in a tow", async () => {
     const file = join(dir, "tow.json")
     await writeFile(file, JSON.stringify({ power: 1, drag: 1, tow: { x: [0, 150], y: [0.4, 0] } }))

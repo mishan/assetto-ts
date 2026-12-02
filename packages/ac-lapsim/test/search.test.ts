@@ -194,8 +194,8 @@ describe("searching a car's gearing", () => {
       gears: {
         kind: "sets",
         sets: [
-          { name: "short", ratios: [3, 2, 1.4] },
-          { name: "long", ratios: [2.8, 1.8, 1] },
+          { name: "short", ratios: [3, 2, 1.4], setting: 0 },
+          { name: "long", ratios: [2.8, 1.8, 1], setting: 1 },
         ],
         own: [3, 2, 1.4],
         default: 0,
@@ -220,7 +220,7 @@ describe("searching a car's gearing", () => {
       box({
         gears: {
           kind: "sets",
-          sets: list.map((ratios, i) => ({ name: `${i}`, ratios })),
+          sets: list.map((ratios, i) => ({ name: `${i}`, ratios, setting: i })),
           own: list[0]!,
           default: 0,
           snapped: false,
@@ -364,7 +364,9 @@ describe("searching a car's wings", () => {
     ]
     const found = optimize(c, bend)
     expect(Object.keys(found.values).filter((k) => k.startsWith("WING_"))).toHaveLength(6)
-  })
+    // Every combination is 31^6, near 900 million laps: hours. This takes 2 s
+    // here and over 5 s on a slow CI runner, so vitest's 5 s default is too tight.
+  }, 20_000)
 
   it("offers and sets an angle as finely as the setup gives it", () => {
     const c = winged()
