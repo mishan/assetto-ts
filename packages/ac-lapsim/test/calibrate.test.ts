@@ -226,11 +226,15 @@ describe("calibrating a car's forces to real laps", () => {
         speed: v,
       })
     }
+    // Each run is fitted alone and the median taken, so the fit can't tell
+    // one bad run from three good; the samples counted can.
+    const clean = [25, 28, 31].map((from) => run({ ...real, from, seconds: 40 }))
     const k = calibrate(strong, straight, [
-      ...[25, 28, 31].map((from) => run({ ...real, from, seconds: 40 })),
+      ...clean,
       { samples: slipping, gaps: slipping.map(() => Number.POSITIVE_INFINITY) },
     ])
     expect(found(k)).toEqual(expected)
+    expect(k.used.alone).toBe(calibrate(strong, straight, clean).used.alone)
   })
 
   it("leaves out pulling out of a corner on what the turn leaves the driven tires", () => {

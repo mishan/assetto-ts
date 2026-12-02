@@ -108,7 +108,19 @@ describe("a lap, against what can be worked out by hand", () => {
   })
 
   it("loses grip as a tire's load rises, at the static load on each tire", () => {
-    const c = car({ wings: [] }, { lsExpY: 0.8, fz0: 3000 })
+    // With all the mass at the ground, no load moves across the car.
+    const level = car().suspension
+    const c = car(
+      {
+        wings: [],
+        cgHeight: 0,
+        suspension: {
+          front: { ...level.front, hubMass: 0 },
+          rear: { ...level.rear, hubMass: 0 },
+        },
+      },
+      { lsExpY: 0.8, fz0: 3000 },
+    )
     const strong = { ...c, engine: { ...c.engine, torque: { x: [0, 10000], y: [2000, 2000] } } }
     const mu = 1.2 * ((1000 * G) / 4 / 3000) ** (0.8 - 1)
     for (const s of lap(strong, circle(100)).speed)
@@ -330,6 +342,152 @@ describe("a lap, against what can be worked out by hand", () => {
         expect(f.axleUse(front, rear, lateral, next).rear).toBeLessThanOrEqual(1 + 1e-3)
       }
       expect(slowing).toBeGreaterThan(20)
+    })
+  })
+
+  describe("with load moved across each axle in a turn", () => {
+    /** A small deterministic generator, so a failing seed can be run again. */
+    const random = (seed: number) => {
+      let x = seed
+      return () => {
+        x = (x * 1103515245 + 12345) % 2147483648
+        return x / 2147483648
+      }
+    }
+    const randomCar = (r: () => number) => {
+      const axle = () => ({
+        track: 1.3 + r() * 0.4,
+        spring: 30_000 + r() * 150_000,
+        arb: r() * 80_000,
+        hubMass: 10 + r() * 30,
+      })
+      return car(
+        {
+          wings: [],
+          frontWeight: 0.35 + r() * 0.3,
+          cgHeight: 0.35 + r() * 0.25,
+          suspension: { front: axle(), rear: axle() },
+        },
+        { lsExpY: 0.7 + r() * 0.3, lsExpX: 0.7 + r() * 0.3, rate: 150_000 + r() * 250_000 },
+      )
+    }
+    const seeds = Array.from({ length: 40 }, (_, i) => i + 1)
+
+    it.each(seeds)(
+      "seed %d: moves the whole roll moment, m a h, until a wheel lifts, then the rest to the other axle",
+      (seed) => {
+        const r = random(seed)
+        const c = randomCar(r)
+        const f = forces(c, ownSetup(c))
+        const [front, rear] = f.loads(0, G, 0)
+        const t = { front: c.suspension.front.track, rear: c.suspension.rear.track }
+        for (const g of [0.3, 0.8, 1.5, 3, 10]) {
+          const d = f.transfer(front, rear, g * G * (r() < 0.5 ? -1 : 1))
+          const lifted = {
+            front: d.front >= front * (1 - 1e-12),
+            rear: d.rear >= rear * (1 - 1e-12),
+          }
+          if (lifted.front && lifted.rear) {
+            expect(d).toEqual({ front, rear })
+            continue
+          }
+          expect(d.front * t.front + d.rear * t.rear).toBeCloseTo(f.m * g * G * c.cgHeight, 6)
+          if (lifted.front) expect(d.front).toBe(front)
+          if (lifted.rear) expect(d.rear).toBe(rear)
+        }
+      },
+    )
+
+    it("grips no better across an axle than evenly loaded, and less with a stiffer bar at that end, until a wheel lifts", () => {
+      let strictly = 0
+      for (const seed of seeds) {
+        const r = random(seed)
+        const c = randomCar(r)
+        const at = (arbFront: number) => {
+          const stiffer = {
+            ...c,
+            suspension: { ...c.suspension, front: { ...c.suspension.front, arb: arbFront } },
+          }
+          const f = forces(stiffer, ownSetup(stiffer))
+          const [front, rear] = f.loads(0, G, 0)
+          return {
+            grip: f.axleGrip(front, rear, 1.2 * G, true),
+            moved: f.transfer(front, rear, 1.2 * G),
+            front,
+            rear,
+          }
+        }
+        const f = forces(c, ownSetup(c))
+        const [front, rear] = f.loads(0, G, 0)
+        const even = f.axleGrip(front, rear, 0, true)
+        const soft = at(c.suspension.front.arb)
+        const stiff = at(c.suspension.front.arb + 50_000)
+        expect(soft.grip.front).toBeLessThanOrEqual(even.front * (1 + 1e-12))
+        expect(soft.grip.rear).toBeLessThanOrEqual(even.rear * (1 + 1e-12))
+        expect(stiff.grip.front).toBeLessThanOrEqual(soft.grip.front * (1 + 1e-12))
+        expect(stiff.grip.rear).toBeGreaterThanOrEqual(soft.grip.rear * (1 - 1e-12))
+        if (stiff.moved.front < stiff.front && stiff.moved.rear < stiff.rear) {
+          strictly++
+          expect(soft.grip.front).toBeLessThan(even.front)
+          expect(stiff.grip.front).toBeLessThan(soft.grip.front)
+          expect(stiff.grip.rear).toBeGreaterThan(soft.grip.rear)
+        }
+      }
+      expect(strictly).toBeGreaterThan(10)
+    })
+
+    it.each([
+      // Sprung 910 kg at 0.5181 m; roll stiffness 73,143 front and 29,348
+      // rear, N m a radian; hubs 40 kg at 0.30 m and 50 kg at 0.33 m.
+      [0.8, 1709.33, 792.71],
+      // The front's inside tire lifts at 2943 N: the rest of its 3205 N goes to the rear.
+      [1.5, 2943, 1765.8],
+    ])(
+      "moves at %d g a load worked out by hand: %d N across the front, %d N the rear",
+      (g, front, rear) => {
+        const c = car(
+          {
+            wings: [],
+            frontWeight: 0.6,
+            cgHeight: 0.5,
+            suspension: {
+              front: { track: 1.6, spring: 40_000, arb: 20_000, hubMass: 20 },
+              rear: { track: 1.5, spring: 30_000, arb: 0, hubMass: 25 },
+            },
+          },
+          { rate: 200_000 },
+        )
+        const tires = {
+          front: { ...c.tires.front, radius: 0.3 },
+          rear: { ...c.tires.rear, radius: 0.33 },
+        }
+        const f = forces({ ...c, tires }, ownSetup(c))
+        const [onFront, onRear] = f.loads(0, G, 0)
+        const d = f.transfer(onFront, onRear, g * G)
+        expect(d.front).toBeCloseTo(front, 1)
+        expect(d.rear).toBeCloseTo(rear, 1)
+      },
+    )
+
+    it("never loads a tire below none, though the center of gravity is set below the hubs", () => {
+      const c = car({ wings: [], cgHeight: 0, frontWeight: 0.3 })
+      const f = forces(c, ownSetup(c))
+      for (const normal of [G, 0.001]) {
+        const [front, rear] = f.loads(0, normal, 0)
+        const d = f.transfer(front, rear, 10)
+        expect(d.front).toBeGreaterThanOrEqual(0)
+        expect(d.rear).toBeGreaterThanOrEqual(0)
+        expect(d.front).toBeLessThanOrEqual(front)
+        expect(d.rear).toBeLessThanOrEqual(rear)
+      }
+    })
+
+    it("corners slower on tires that lose grip with load than with all four evenly loaded", () => {
+      const c = car({ wings: [] }, { lsExpY: 0.8, fz0: 3000 })
+      const strong = { ...c, engine: { ...c.engine, torque: { x: [0, 10000], y: [2000, 2000] } } }
+      const even = 1.2 * ((1000 * G) / 4 / 3000) ** (0.8 - 1)
+      const speed = lap(strong, circle(100)).speed[0]!
+      expect(speed).toBeLessThan(Math.sqrt(even * G * 100) * 0.995)
     })
   })
 

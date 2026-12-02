@@ -105,9 +105,23 @@ export interface Tire {
   frictionLimitAngle: number
   /** Of the wheel and tire, kg m^2. */
   angularInertia: number
+  /** The tire's own vertical stiffness, N/m (`RATE`). */
+  rate: number
   /** Grip by load per tire, N, where the tire gives a table in place of the `*_REF` and `LS_EXP*` curve. */
   dxCurve?: Lut
   dyCurve?: Lut
+}
+
+/** What an axle's suspension gives against roll. */
+export interface Suspension {
+  /** Between the tires' centers, m (`TRACK`). */
+  track: number
+  /** Each wheel's, N/m: `SPRING_RATE` is at the wheel. */
+  spring: number
+  /** The anti-roll bar, N/m ([ARB]). */
+  arb: number
+  /** Each wheel's hub, kg, that rolls with the wheel and not the body (`HUB_MASS`). */
+  hubMass: number
 }
 
 export interface Car {
@@ -134,6 +148,7 @@ export interface Car {
   wings: Wing[]
   /** The default compound. */
   tires: { front: Tire; rear: Tire }
+  suspension: { front: Suspension; rear: Suspension }
   brakes: { maxTorque: number; frontShare: number }
   /** With ABS each axle brakes to its own grip; without, the first to lock sets the pedal. */
   abs: boolean
@@ -368,6 +383,7 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
       rollingResistance1: n("ROLLING_RESISTANCE_1"),
       frictionLimitAngle: n("FRICTION_LIMIT_ANGLE"),
       angularInertia: n("ANGULAR_INERTIA"),
+      rate: n("RATE"),
       ...(dx ? { dxCurve: dx } : {}),
       ...(dy ? { dyCurve: dy } : {}),
     }
@@ -436,8 +452,29 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
     gamma: num("engine.ini", s, "GAMMA"),
   }))
 
+  const suspension = (axle: "FRONT" | "REAR"): Suspension => {
+    const s = {
+      track: num("suspensions.ini", axle, "TRACK"),
+      spring: num("suspensions.ini", axle, "SPRING_RATE"),
+      arb: num("suspensions.ini", "ARB", axle),
+      hubMass: num("suspensions.ini", axle, "HUB_MASS"),
+    }
+    if (!(s.track > 0)) fail(`suspensions.ini has a ${axle}.TRACK of ${s.track}`)
+    if (!(s.spring >= 0 && s.arb >= 0 && s.hubMass >= 0))
+      fail(`suspensions.ini has a ${axle} spring, bar or hub mass below none`)
+    return s
+  }
   const drive = str("drivetrain.ini", "TRACTION", "TYPE")
   const tires = { front: tire("FRONT"), rear: tire("REAR") }
+  for (const [axle, t] of Object.entries(tires))
+    if (!(t.rate > 0)) fail(`tyres.ini has a ${axle} tire with a RATE of ${t.rate}`)
+  const axles = { front: suspension("FRONT"), rear: suspension("REAR") }
+  // Nothing then holds the body against roll, or nothing rolls.
+  if (axles.front.spring + axles.front.arb + axles.rear.spring + axles.rear.arb === 0)
+    fail("suspensions.ini has no spring or bar at either end")
+  const mass = num("car.ini", "BASIC", "TOTALMASS")
+  if (!(mass > 2 * (axles.front.hubMass + axles.rear.hubMass)))
+    fail(`car.ini has a TOTALMASS of ${mass}, no more than its hubs'`)
   // Read as each wheel's center being BASEY below the center of gravity, as
   // the wheels' places in recorded replays bear out.
   const cgHeight =
@@ -464,7 +501,7 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
     warn(`electronics.ini ABS.PRESENT is ${absPresent}; read as present`)
   return {
     name,
-    mass: num("car.ini", "BASIC", "TOTALMASS"),
+    mass,
     fuel: {
       liters: num("car.ini", "FUEL", "FUEL"),
       max: num("car.ini", "FUEL", "MAX_FUEL"),
@@ -498,6 +535,7 @@ export function carFromFiles(name: string, given: ReadonlyMap<string, Buffer>): 
     gearboxInertia: num("drivetrain.ini", "GEARBOX", "INERTIA"),
     wings,
     tires,
+    suspension: axles,
     brakes,
     abs: absPresent !== 0,
     warnings,
