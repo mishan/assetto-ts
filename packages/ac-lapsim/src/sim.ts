@@ -104,6 +104,10 @@ export function shape(p: TrackPoint): Shape {
   }
 }
 
+/** What's left of an axle's grip for driving or braking once the corner takes its share. */
+const ellipse = (capacity: number, use: number) =>
+  capacity * Math.sqrt(Math.max(0, 1 - Math.min(1, use) ** 2))
+
 /** The forces on a car in a setup, shared by a lap and by a calibration against real ones. */
 export function forces(car: Car, setup: Setup, o: SimOptions = {}) {
   if (setup.gears.length === 0) throw new Error("a setup needs at least one gear")
@@ -154,11 +158,40 @@ export function forces(car: Car, setup: Setup, o: SimOptions = {}) {
     if (!(fz > 0)) return 0
     return grip * (table ? lut(table, fz) : ref * (fz / t.fz0) ** (exp - 1))
   }
-  /** The tires' cornering grip, at the calibrated grip of a corner taken at `cornerSpeed`. */
-  const lateralCapacity = (front: number, rear: number, cornerSpeed: number) =>
-    2 *
-    (mu(car.tires.front, front, true) * front + mu(car.tires.rear, rear, true) * rear) *
-    (o.cornerGrip ? lut(o.cornerGrip, cornerSpeed) : 1)
+  /**
+   * The share of each axle's cornering grip, at the calibrated grip of a
+   * corner taken at `cornerSpeed`, that a lateral acceleration takes. Each
+   * axle turns the mass over it, by where the center of gravity is: aero
+   * adds load, not turn. Infinite on an axle with no grip that must turn.
+   */
+  const axleUse = (front: number, rear: number, lateral: number, cornerSpeed: number) => {
+    const scale = o.cornerGrip ? lut(o.cornerGrip, cornerSpeed) : 1
+    const of = (t: Tire, load: number, share: number) => {
+      const need = m * Math.abs(lateral) * share
+      const capacity = 2 * mu(t, load, true) * load * scale
+      return capacity > 0 ? need / capacity : need > 0 ? Number.POSITIVE_INFINITY : 0
+    }
+    return {
+      front: of(car.tires.front, front, car.frontWeight),
+      rear: of(car.tires.rear, rear, 1 - car.frontWeight),
+    }
+  }
+  /** The most the driven axles can pull, each with what its own share of the turn leaves. */
+  const traction = (f: number, r: number, use: { front: number; rear: number }) =>
+    (car.drive !== "RWD" ? ellipse(2 * mu(car.tires.front, f, false) * f, use.front) : 0) +
+    (car.drive !== "FWD" ? ellipse(2 * mu(car.tires.rear, r, false) * r, use.rear) : 0)
+  /** Drag from the tires' slip angle: each axle's lateral force tilted back by the angle the grip in use there needs. */
+  const cornering = (lateral: number, use: { front: number; rear: number }) => {
+    const tilt = (t: Tire, share: number, u: number) =>
+      m *
+      Math.abs(lateral) *
+      share *
+      Math.sin(Math.min(1, u) * t.frictionLimitAngle * (Math.PI / 180))
+    return (
+      tilt(car.tires.front, car.frontWeight, use.front) +
+      tilt(car.tires.rear, 1 - car.frontWeight, use.rear)
+    )
+  }
 
   /** Acceleration toward the line's left the tires must supply at v, and the surface's normal acceleration. */
   const need = (p: Shape, v: number) => {
@@ -189,8 +222,7 @@ export function forces(car: Car, setup: Setup, o: SimOptions = {}) {
   const slip = (p: Shape, v: number) => {
     const { lateral, normal } = need(p, v)
     const [f, r] = loads(v, normal, 0)
-    const use = Math.min(1, Math.abs(m * lateral) / Math.max(1e-9, lateralCapacity(f, r, v)))
-    return cornering(m * Math.abs(lateral), use, car)
+    return cornering(lateral, axleUse(f, r, lateral, v))
   }
   const climb = (p: Shape) => m * G * Math.sin(p.slope)
   const axle = (t: Tire) => (2 * t.angularInertia) / t.radius ** 2
@@ -221,7 +253,9 @@ export function forces(car: Car, setup: Setup, o: SimOptions = {}) {
     rolling,
     loads,
     mu,
-    lateralCapacity,
+    axleUse,
+    traction,
+    cornering,
     need,
     slip,
     climb,
@@ -241,7 +275,7 @@ const limits = new WeakMap<Car, WeakMap<LapTrack, Map<string, number[]>>>()
 
 export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions = {}): Lap {
   const model = forces(car, setup, o)
-  const { m, overall, rpmAt, force, drag, rolling, loads, mu, lateralCapacity } = model
+  const { m, overall, rpmAt, force, drag, rolling, loads, mu, axleUse, traction, cornering } = model
   const { points, step: ds } = track
   const n = points.length
   let geometry = shapes.get(track)
@@ -250,15 +284,15 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
     shapes.set(track, geometry)
   }
   const need = (i: number, v: number) => model.need(geometry[i]!, v)
-  /** Share of the tires' lateral grip in use at v, at zero longitudinal acceleration. */
+  /** Share of the more used axle's lateral grip in use at v, at zero longitudinal acceleration. */
   const lateralUse = (i: number, v: number) => {
     const { lateral, normal } = need(i, v)
-    const [f, r] = loads(v, normal, 0)
-    const cap = lateralCapacity(f, r, v)
     // Unloaded over a crest, a car that needs next to no turn flies on: at
     // DRIFT it strays centimeters in its second or so off the ground.
     if (Math.abs(lateral) < DRIFT) return 0
-    return cap > 0 ? Math.abs(m * lateral) / cap : Number.POSITIVE_INFINITY
+    const [f, r] = loads(v, normal, 0)
+    const use = axleUse(f, r, lateral, v)
+    return Math.max(use.front, use.rear)
   }
 
   // The fastest each point can be taken, bisected up from a speed that holds:
@@ -317,9 +351,17 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
     return drive(v, best) > 0 ? best : overall.length - 1
   }
 
-  /** What's left of an axle's grip for driving or braking once the corner takes its share. */
-  const ellipse = (capacity: number, use: number) =>
-    capacity * Math.sqrt(Math.max(0, 1 - use * use))
+  /**
+   * Each axle's share of its cornering grip in use at a point, with the load
+   * as it is at a steady speed, as each corner's limit is found. Driving out
+   * of a corner, the load the last step's acceleration moved would turn
+   * what's left for traction steeply near an axle's limit; fed back step to
+   * step, a lap can swing between two ends and never settle.
+   */
+  const steadyUse = (i: number, v: number, normal: number, lateral: number) => {
+    const [f, r] = loads(v, normal, 0)
+    return axleUse(f, r, lateral, corner[i]!)
+  }
 
   // Forward: as hard as the engine and the driven tires allow, round until a
   // lap ends as the last did. From the slowest corner's limit, or from rest
@@ -356,23 +398,14 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
     gearAt[i] = gear
     const { lateral, normal } = need(i, v)
     const [f, r] = loads(v, normal, a)
-    const use = Math.min(
-      1,
-      Math.abs(m * lateral) / Math.max(1e-9, lateralCapacity(f, r, corner[i]!)),
-    )
-    const traction =
-      (car.drive !== "RWD" ? 2 * mu(car.tires.front, f, false) * f : 0) +
-      (car.drive !== "FWD" ? 2 * mu(car.tires.rear, r, false) * r : 0)
+    const use = steadyUse(i, v, normal, lateral)
+    const grip = traction(f, r, use)
     const limitSpeed = car.engine.limiter / rpmAt(1, gear)
     const over = v > limitSpeed * (1 + 1e-9)
-    const grip = ellipse(traction, use)
     const slipping = force(v, gear) > grip
     const push = shifting > 0 || over ? 0 : Math.min(force(v, gear), grip)
     const resist =
-      drag(v) +
-      rolling(v) +
-      cornering(m * Math.abs(lateral), use, car) +
-      m * G * Math.sin(geometry[i]!.slope)
+      drag(v) + rolling(v) + cornering(lateral, use) + m * G * Math.sin(geometry[i]!.slope)
     const spinning = !shifting && !over && slipping
     a =
       (push - resist) /
@@ -403,12 +436,12 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
     /** The deceleration the brakes and tires give with load moved forward by `d`. */
     const braking = (d: number) => {
       const [f, r] = loads(vi, normal, -d)
-      const use = Math.min(
-        1,
-        Math.abs(m * lateral) / Math.max(1e-9, lateralCapacity(f, r, corner[i]!)),
-      )
-      const frontGrip = ellipse(2 * mu(car.tires.front, f, false) * f, use)
-      const rearGrip = ellipse(2 * mu(car.tires.rear, r, false) * r, use)
+      const use = axleUse(f, r, lateral, corner[i]!)
+      // Braking harder takes load from the rear: past where it holds its share
+      // of the turn the car spins, so no deceleration there is open to it.
+      if (use.front > 1 || use.rear > 1) return 0
+      const frontGrip = ellipse(2 * mu(car.tires.front, f, false) * f, use.front)
+      const rearGrip = ellipse(2 * mu(car.tires.rear, r, false) * r, use.rear)
       // Without ABS the pedal goes only as far as the first axle to lock allows:
       // the bias sets the other's share.
       const pedal = Math.min(1, reach(frontGrip, frontBrake), reach(rearGrip, rearBrake))
@@ -426,7 +459,7 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
           rear +
           drag(vi) +
           rolling(vi) +
-          cornering(m * Math.abs(lateral), use, car) +
+          cornering(lateral, use) +
           m * G * Math.sin(geometry[i]!.slope)) /
         // Braking, the engine's spinning down isn't counted: its own drag is left out too.
         model.inertial(0, counted)
@@ -449,7 +482,10 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
     let lo = least
     const top = frontBrake + rearBrake + unbraked + m * Math.abs(lateral)
     let hi = Math.max(top / bare, top / whole)
-    for (let j = 0; j < 60 && hi - lo > 1e-3; j++) {
+    // Finely: where an axle's share of the turn sets it, the deceleration
+    // drops to nothing just past the answer, and a coarse one moves with
+    // where the lap starts.
+    for (let j = 0; j < 60 && hi - lo > 1e-6; j++) {
       const mid = (lo + hi) / 2
       if (braking(mid) > mid) lo = mid
       else hi = mid
@@ -481,30 +517,23 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
     const a = (next * next - v * v) / (2 * ds)
     const { lateral, normal } = need(i, v)
     const [f, r] = loads(v, normal, a)
-    const use = Math.min(
-      1,
-      Math.abs(m * lateral) / Math.max(1e-9, lateralCapacity(f, r, corner[i]!)),
-    )
-    const traction = ellipse(
-      (car.drive !== "RWD" ? 2 * mu(car.tires.front, f, false) * f : 0) +
-        (car.drive !== "FWD" ? 2 * mu(car.tires.rear, r, false) * r : 0),
-      use,
-    )
+    const use = steadyUse(i, v, normal, lateral)
+    const pull = traction(f, r, use)
     const pulling = a > -1e-9
     const onLimiter = pulling && rpm[i]! >= car.engine.limiter * 0.995
-    const spinning = a > 1e-9 && force(v, gear) > traction
+    const spinning = a > 1e-9 && force(v, gear) > pull
     const wanted =
       model.inertial(model.gearing(gear)) * a +
       drag(v) +
       rolling(v) +
-      cornering(m * Math.abs(lateral), use, car) +
+      cornering(lateral, use) +
       m * G * Math.sin(geometry[i]!.slope)
     const throttle =
       onLimiter || spinning ? 1 : Math.min(1, Math.max(0, wanted / Math.max(1e-9, force(v, gear))))
     gas.push(throttle)
     pulls.push(a > 1e-9 && !onLimiter && throttle >= 0.99)
     held.push(onLimiter || v >= corner[i]! * (1 - 1e-9) || v < forward[i]! - 1e-9)
-    tractions.push(traction)
+    tractions.push(pull)
     // Below idle the clutch slips and the engine turns at idle, as forces take it.
     const engine = Math.min(Math.max(rpm[i]!, car.engine.idle), car.engine.limiter)
     fuel += (engine * throttle * (car.fuel.consumption ?? 0) * dt) / 1000
@@ -525,11 +554,4 @@ export function simulate(car: Car, setup: Setup, track: LapTrack, o: SimOptions 
 
 function rr(t: Tire, v: number): number {
   return t.rollingResistance0 + t.rollingResistance1 * v * v
-}
-
-/** Drag from the tires' slip angle: the lateral force tilted back by the angle the grip in use needs. */
-function cornering(lateralForce: number, use: number, car: Car): number {
-  const angle =
-    ((car.tires.front.frictionLimitAngle + car.tires.rear.frictionLimitAngle) / 2) * (Math.PI / 180)
-  return lateralForce * Math.sin(Math.min(1, use) * angle)
 }
