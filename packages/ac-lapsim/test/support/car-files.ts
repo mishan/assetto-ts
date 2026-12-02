@@ -5,8 +5,14 @@ export const CAR: Record<string, string> = {
   "car.ini": "[BASIC]\nTOTALMASS=1050\n[FUEL]\nFUEL=30\nMAX_FUEL=60\nCONSUMPTION=0.0031\n",
   "suspensions.ini":
     "[BASIC]\nWHEELBASE=2.559\nCG_LOCATION=0.582\n[ARB]\nFRONT=25000\nREAR=8000\n" +
-    "[FRONT]\nBASEY=-0.144\nTRACK=1.48\nSPRING_RATE=90000\nHUB_MASS=24\n" +
-    "[REAR]\nBASEY=-0.130\nTRACK=1.46\nSPRING_RATE=70000\nHUB_MASS=22\n",
+    "[FRONT]\nTYPE=DWB\nBASEY=-0.144\nTRACK=1.48\nSPRING_RATE=90000\nHUB_MASS=24\n" +
+    // Arms meeting 1.6 m in from the wheel, 0.1 m below its center.
+    "WBCAR_TOP_FRONT=0.46,0.14,0.3\nWBCAR_TOP_REAR=0.38,0.14,-0.1\nWBTYRE_TOP=0.1,0.2,0\n" +
+    "WBCAR_BOTTOM_FRONT=0.5,-0.1,0.2\nWBCAR_BOTTOM_REAR=0.5,-0.1,-0.2\nWBTYRE_BOTTOM=0.1,-0.1,0\n" +
+    "[REAR]\nTYPE=STRUT\nBASEY=-0.130\nTRACK=1.46\nSPRING_RATE=70000\nHUB_MASS=22\n" +
+    // A strut leaning in 1 in 6; the line across it meets the arm 3.8 m in.
+    "STRUT_CAR=0.2,0.5,0\nSTRUT_TYRE=0.1,-0.1,0\n" +
+    "WBCAR_BOTTOM_FRONT=0.45,-0.1,0.2\nWBCAR_BOTTOM_REAR=0.45,-0.1,-0.2\nWBTYRE_BOTTOM=0.1,-0.1,0\n",
   "engine.ini":
     "[HEADER]\nPOWER_CURVE=power.lut\n[ENGINE_DATA]\nLIMITER=8500\nMINIMUM=900\nINERTIA=0.05\n",
   "power.lut": "0|82\n4000|210 ; a comment\n8500|238\n",

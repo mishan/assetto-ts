@@ -69,8 +69,8 @@ export function car(o: Partial<Car> = {}, t: Partial<Tire> = {}): Car {
     ],
     tires: { front: tire(t), rear: tire(t) },
     suspension: {
-      front: { track: 1.5, spring: 60_000, arb: 20_000, hubMass: 20 },
-      rear: { track: 1.5, spring: 60_000, arb: 10_000, hubMass: 20 },
+      front: { track: 1.5, spring: 60_000, arb: 20_000, hubMass: 20, rollCenter: 0 },
+      rear: { track: 1.5, spring: 60_000, arb: 10_000, hubMass: 20, rollCenter: 0 },
     },
     brakes: { maxTorque: 3000, frontShare: 0.6 },
     abs: false,
